@@ -37,7 +37,10 @@ _SKIP_LAUNCH_FLAGS = ("--background", "-b", "--python", "--command", "--factory-
 def plugin_root() -> Path:
     """Installed plugin root (AppData) or repo package root during develop."""
     try:
-        from backend.uefn_plugins.store import appdata_uefn_plugins_dir
+        try:
+            from backend.plugin_api import appdata_uefn_plugins_dir
+        except ImportError:  # app older than backend.plugin_api
+            from backend.uefn_plugins.store import appdata_uefn_plugins_dir
 
         installed = appdata_uefn_plugins_dir() / PLUGIN_ID
         if (installed / "assets" / ADDON_ID).is_dir():

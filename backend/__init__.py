@@ -357,7 +357,10 @@ def register(api) -> None:
                 os.remove(temp_path)
             except OSError:
                 pass
-            from frontend.ui_web.tool_captures import save_capture_for_agents
+            try:
+                from backend.plugin_api import save_capture_for_agents
+            except ImportError:  # app older than backend.plugin_api
+                from frontend.ui_web.tool_captures import save_capture_for_agents
             from mcp.server.fastmcp import Image
 
             saved = save_capture_for_agents(raw, prefix="blender_viewport")
