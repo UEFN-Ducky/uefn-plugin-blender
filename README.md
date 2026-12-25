@@ -9,6 +9,8 @@ Install or update from **Settings → Store** in the app — do not install from
 
 While an agent uses Blender, a **Watch in 3D** button floats above the chat box. It opens a look-only 3D view of the scene (right mouse + WASD to fly) where parts build themselves as the agent makes them, with a named cursor on the part each agent is working on. Agents that pass the same `item` to `blender_live_view` share one view, and so does a team; sub-agents are listed under their lead. The camera only moves when the person moves it. The button stays until it is closed; `/blender watch` in the chat box brings it back. Headless runs (`blender -b`) show up too when `assets/startup/uefn_ducky_live.py` is loaded first.
 
+A click on a part lights it up and opens a note box next to it; pictures and files can be attached. Notes stay as pins on the model until **Send notes** delivers them to the agent the person picks, each with a picture of what they saw.
+
 The **Blender** tab (title bar button, or Settings → Installed → Blender) lists every build, headless ones included, with the same 3D view, the parts and the files Blender saved.
 
 `ui/viewer.min.js` is built from `scripts/viewer/` with three.js (MIT): `cd scripts/viewer && npm install && npm run build`.

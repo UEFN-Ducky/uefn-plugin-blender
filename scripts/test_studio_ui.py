@@ -150,6 +150,22 @@ def test_stopping_a_run_asks_first(tab) -> None:
     assert _calls(page, "studio_stop") == [{"chat": "c1", "pid": 41}]
 
 
+def test_notes_from_the_tab_go_out_through_the_apps_own_window(tab) -> None:
+    page, f = tab(studio_state(runs=[run_row(item="Hypercar")]), cube_snapshot())
+    page.evaluate("""() => { window.sent = [];
+        window.pywebview = {api: {save_chat_file: async (c, n) => ({ok: true, path: 'C:/chat/' + n}),
+          send_message: async (...a) => { window.sent.push(a); return {run_id: 'r'}; }}}; }""")
+    page.add_script_tag(path=str(ROOT / "ui" / "boot.js"))
+    f.locator("#parts [data-key='Cube0']").wait_for()
+    page.wait_for_timeout(1500)
+    f.locator("#stage canvas").click()  # scrolls to it: the stand-in page has no layout of its own
+    f.locator(".dbl-notebox textarea").fill("rounder")
+    f.locator(".dbl-go-send").click()
+    f.locator(".dbl-said", has_text="Sent to Car c1").wait_for()
+    [sent] = page.evaluate("window.sent")
+    assert sent[0] == "c1" and "of Hypercar" in sent[1] and "rounder" in sent[1] and "C:/chat/view.jpg" in sent[1]
+
+
 def test_the_plugin_is_listed_with_a_tab_a_button_and_its_page() -> None:
     contributes = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["contributes"]
     assert contributes["settings.tabs"][0]["ui"] == contributes["header.buttons"][0]["action"] == "panel:studio"

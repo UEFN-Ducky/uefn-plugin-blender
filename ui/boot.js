@@ -1,7 +1,7 @@
 /**
  * Blender shell.boot: a button floats above the chat box of every agent that uses Blender, until
  * the person closes it ("/blender watch" brings it back). Pressing it opens a 3D view of the
- * scene the agent is building, to fly around in (look only).
+ * scene the agent is building, to fly around in (look only) and to leave notes on for the agents.
  *
  * It runs in the app's own window because only that can sit above the chat box. Everything is
  * on <body>, placed over the chat with its measured box: React owns the chat's own elements.
@@ -27,7 +27,7 @@
   var chats = {}; // conv id -> {at, running, since, summary, source: "open" | "headless"}
   var shown = ""; // the chat whose Blender the view shows, as "source:conv"
   var openFor = "", here = false; // the chat the view was opened in, and whether it is on screen
-  var root = null, dock = null, pill = null, panel = null, stage = null, note = null, title = null, status = null, speedLabel = null;
+  var root = null, dock = null, pill = null, panel = null, stage = null, note = null, title = null, status = null;
   var view = null, open = false, big = false;
   var placeTimer = 0, pollTimer = 0, polling = false, session = 0;
   var since = "", dirty = true, offline = false;
@@ -186,9 +186,6 @@
     ".dbl-icon:hover{background:var(--bg-hover);color:var(--fg)}",
     ".dbl-stage{position:relative;flex:1;min-height:0;background:var(--bg)}",
     ".dbl-note{position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:var(--fg-dim);pointer-events:none}",
-    ".dbl-foot{display:flex;gap:4px 14px;flex-wrap:wrap;align-items:center;min-height:28px;padding:4px 12px;border-top:1px solid var(--border);font-size:12px;color:var(--muted)}",
-    ".dbl-foot b{color:var(--fg-dim);font-weight:600}",
-    ".dbl-speed{margin-left:auto}",
   ].join("\n");
 
   function build() {
@@ -219,29 +216,13 @@
     });
     head.append(
       el("span", "dbl-dot"), title, status,
-      button("dbl-icon dbl-replay", "Replay the build", "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5", function () {
-        if (view) { view.replay(); view.focus(); }
-      }),
-      button("dbl-icon dbl-fit", "Show everything (F)", "M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M12 9v6M9 12h6", function () {
-        if (view) { view.frameAll(); view.focus(); }
-      }),
       grow, button("dbl-icon dbl-close", "Close", "M18 6 6 18M6 6l12 12", dismiss));
 
     stage = el("div", "dbl-stage");
     note = el("div", "dbl-note");
     stage.appendChild(note);
 
-    var foot = el("div", "dbl-foot");
-    [["Right mouse", "look"], ["W A S D", "fly"], ["Q E", "down, up"], ["Wheel", "zoom"], ["F", "show everything"]].forEach(function (row) {
-      var s = el("span");
-      s.append(el("b", "", row[0]), " " + row[1]);
-      foot.appendChild(s);
-    });
-    speedLabel = el("span", "dbl-speed", "Speed 1x");
-    speedLabel.title = "Hold the right mouse button and turn the wheel";
-    foot.appendChild(speedLabel);
-
-    panel.append(head, stage, foot);
+    panel.append(head, stage);
     panel.addEventListener("keydown", function (e) {
       if (e.key !== "Escape") return;
       e.stopPropagation();
@@ -335,8 +316,10 @@
     loadViewer().then(function (lib) {
       if (mine !== session || !open) return;
       view = lib.createView(stage, {
-        onSpeed: function (v) { speedLabel.textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
+        key: id,
+        chat: function () { return { id: id, name: (chats[id] && chats[id].name) || "" }; },
         onWork: function (list) { working = list; paint(); },
+        onSend: function (out) { return sendNotes(out, (chats[id] && chats[id].item) || ""); },
       });
       recolor();
       if (!quiet) view.focus(); // opened by itself: the person may be typing
@@ -419,7 +402,6 @@
     if (view) view.dispose();
     view = null;
     working = [];
-    speedLabel.textContent = "Speed 1x";
     here = false;
     place();
     if (!dock.hidden) pill.focus({ preventScroll: true });
@@ -495,6 +477,65 @@
       poll(5000);
     });
   }
+
+  // -------------------------------------------------------------------- notes
+  /** One of the app's own calls, the way the chat box makes it. Files go over HTTP when the app
+   *  serves its page itself: megabytes through the window's bridge can hang it. */
+  function app(method, args, big) {
+    var api = window.pywebview && window.pywebview.api;
+    var bridge = function () {
+      if (!api || !api[method]) throw new Error("update UEFN Ducky to send notes");
+      return api[method].apply(api, args);
+    };
+    if (!big || !/^http/.test(location.protocol)) return Promise.resolve().then(bridge);
+    return fetch("/__panel_api/" + method, {
+      method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ args: args }),
+    }).then(function (r) { return r.ok ? r.json() : null; }, function () { return null; }).then(function (out) {
+      return out && out.ok !== false ? out.result : bridge();
+    });
+  }
+
+  /** Notes from the 3D view as one message to an agent. Its files are saved in that agent's chat
+   *  and named by path, so any model and any kind of file works. */
+  function sendNotes(out, item) {
+    var saving = Promise.resolve();
+    out.notes.forEach(function (n) {
+      n.files.forEach(function (f) {
+        saving = saving.then(function () { return app("save_chat_file", [out.to, f.name, f.data], true); }).then(function (res) {
+          if (!res || !res.ok) throw new Error((res && res.error) || f.name + " wasn't saved");
+          f.path = res.path;
+        });
+      });
+    });
+    return saving.then(function () {
+      var text = "My notes on the 3D view" + (item ? " of " + item : "") + ":\n\n" + out.notes.map(function (n, i) {
+        var at = n.at.map(function (v) { return v.toFixed(3); }).join(", ");
+        return (i + 1) + ". " + (n.part ? "Part `" + n.part + "`" + (n.maker ? ", made by " + n.maker : "") : "The whole model") + ", at (" + at + ") in Blender"
+          + (n.text ? "\n" + n.text : "")
+          + n.files.map(function (f) { return "\n- " + (f.view ? "What I saw, my spot circled" : "Attached") + ": " + f.path; }).join("");
+      }).join("\n\n") + "\n\nOpen the pictures and files first. If other agents build this with you, you decide who does which note, and pass its files on.";
+      return app("send_message", [out.to, text, "agent", "", "", [], ""]);
+    }).then(function (res) {
+      var name = out.name || "the chat";
+      if (res && res.held_for_model) return "Sent. Pick a model in " + name + " to start it";
+      if (res && res.queued) return "Sent. " + name + " is busy and takes it next";
+      if (!res || !res.run_id) throw new Error((res && res.error) || "the chat didn't take it");
+      return "Sent to " + name;
+    });
+  }
+
+  /** The Blender tab is a walled page that can't reach the chats: it hands its notes to this one. */
+  function onTabNotes(e) {
+    var d = e.data;
+    if (!d || d.channel !== "uefn-ducky-blender-notes" || !d.id) return;
+    var ours = Array.prototype.some.call(document.querySelectorAll("iframe"), function (f) {
+      return f.contentWindow === e.source && /\/plugin-ui\/blender\//.test(f.src);
+    });
+    if (!ours) return;
+    var answer = function (ok, text) { e.source.postMessage({ channel: d.channel, id: d.id, ok: ok, text: text }, "*"); };
+    Promise.resolve().then(function () { return sendNotes(d.out, d.item); }).then(function (text) { answer(true, text); }, function (err) { answer(false, err.message); });
+  }
+  window.addEventListener("message", onTabNotes);
 
   // ------------------------------------------------------------------- events
   function onPush(event) {
@@ -579,6 +620,7 @@
     hideAll();
     chats = {};
     window.removeEventListener("resize", onResize);
+    window.removeEventListener("message", onTabNotes);
     window.removeEventListener("keydown", onCommand, true);
     window.removeEventListener("click", onCommand, true);
     if (root) root.remove();

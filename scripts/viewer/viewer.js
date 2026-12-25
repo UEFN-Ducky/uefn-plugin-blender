@@ -1,18 +1,23 @@
 /**
  * The live 3D view: draws Blender snapshots (backend/live_view.py) and lets the person fly
- * around like in Unreal. Look only: nothing here can reach the scene.
+ * around like in Unreal and leave notes on it. Look only: nothing here can reach the scene.
  * Built into ui/viewer.min.js by build.mjs; ui/boot.js loads it when the view first opens.
  */
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { createBar } from "./bar.js";
 import { createCrew } from "./crew.js";
 import { createBuildEffects } from "./effects.js";
+import { createNotes } from "./notes.js";
 
 const MOVE = {
   KeyW: [0, 0, -1], ArrowUp: [0, 0, -1], KeyS: [0, 0, 1], ArrowDown: [0, 0, 1],
   KeyA: [-1, 0, 0], ArrowLeft: [-1, 0, 0], KeyD: [1, 0, 0], ArrowRight: [1, 0, 0],
 };
 const LIFT = { KeyE: 1, KeyQ: -1 };
+const TOOL_KEYS = { KeyV: "select", KeyH: "hand", KeyC: "comment" };
+const CURSORS = { select: "default", hand: "grab", comment: "crosshair" };
+const CLICK_PX = 5; // a press that moves less than this is a click on a part, not a drag
 const LOOK = 0.0032;
 const CALM_MS = 30; // with only cursors moving, about 30 pictures a second spare the PC
 const IDENTITY = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
@@ -24,14 +29,16 @@ const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 const untouched = ({ objects: [o, more] }) =>
   Boolean(o) && !more && o.id === "Cube" && o.materials[0] === "Material" && String(o.matrix) === IDENTITY;
 
-function createView(host, { onSpeed, onWork } = {}) {
+/** ``chat()``: {id, name} of the chat notes go to at first. ``onSend(notes)`` delivers them.
+ *  ``key``: views with the same key share their unsent notes. */
+function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setClearAlpha(0);
   renderer.toneMapping = THREE.NeutralToneMapping;
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D view of the Blender scene. Hold the right mouse button and use W A S D to fly.");
-  canvas.style.cssText = "display:block;width:100%;height:100%;outline:none;touch-action:none;cursor:grab";
+  canvas.style.cssText = "display:block;width:100%;height:100%;outline:none;touch-action:none";
   host.appendChild(canvas);
 
   const scene = new THREE.Scene();
@@ -76,18 +83,36 @@ function createView(host, { onSpeed, onWork } = {}) {
     onWork, onGo: goTo,
     made: (id) => [...nodes.values()].filter((n) => n.userData.by === id).length,
   });
+  let tool = "select";
+  const focus = () => canvas.focus({ preventScroll: true });
+  const bar = createBar(host, {
+    onTool: (id) => { setTool(id); focus(); },
+    onFit: () => { frameAll(); focus(); },
+    onReplay: () => { replay(); focus(); },
+    onSpeed: setSpeed,
+  });
+  const notes = createNotes(host, bar, {
+    camera, world, canvas, key, chat, wake, look, onSend,
+    find: (id) => nodes.get(id),
+    maker: (node) => crew.name(node.userData.by),
+    people: () => crew.people(),
+    draw: () => {
+      camera.updateMatrixWorld();
+      renderer.render(scene, camera);
+    },
+  });
 
   // ------------------------------------------------------------------ drawing
   let frame = 0;
   let last = 0;
   let calm = false;
-  const wake = () => {
+  function wake() {
     calm = false;
     if (!frame && !disposed) {
       last = performance.now();
       frame = requestAnimationFrame(tick);
     }
-  };
+  }
 
   function tick(now) {
     if (!host.clientWidth) { // hidden: the resizer wakes it up
@@ -121,6 +146,7 @@ function createView(host, { onSpeed, onWork } = {}) {
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
     const crewed = crew.step(now, dt);
+    notes.step();
     renderer.render(scene, camera);
     calm = crewed && !moving;
     if (moving || crewed) frame = requestAnimationFrame(tick);
@@ -138,7 +164,7 @@ function createView(host, { onSpeed, onWork } = {}) {
 
   // ------------------------------------------------------------------- camera
   const keys = new Set();
-  let drag = null; // {button, id}
+  let drag = null; // {button, id, far}
   const step = new THREE.Vector3();
 
   function turn(dx, dy) {
@@ -224,7 +250,35 @@ function createView(host, { onSpeed, onWork } = {}) {
 
   function setSpeed(next) {
     speed = clamp(next, 0.05, 20);
-    onSpeed?.(speed);
+    bar.setSpeed(speed);
+  }
+
+  /** Puts the camera at a note: its part, or its spot when it is on no part. */
+  function look(node, point) {
+    placed = true;
+    frameBox(node ? node.userData.box : new THREE.Box3().setFromCenterAndSize(point, new THREE.Vector3().setScalar(size * 0.2)));
+  }
+
+  function setTool(id) {
+    tool = id;
+    bar.setTool(id);
+    if (!drag) canvas.style.cursor = CURSORS[id];
+  }
+
+  // -------------------------------------------------------------------- picking
+  const ray = new THREE.Raycaster();
+
+  /** Select lights up the part under the pointer; Comment also takes a click next to the model. */
+  function click(e) {
+    const r = canvas.getBoundingClientRect();
+    ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), camera);
+    const parts = [...nodes.values()].filter((n) => !n.userData.dress.includes(faint)); // not the studio around it
+    const hit = ray.intersectObjects(parts, false)[0];
+    if (hit) notes.place(hit.object, hit.point, tool === "comment");
+    else if (tool === "comment" && nodes.size) {
+      const middle = subject().model.getCenter(new THREE.Vector3());
+      notes.place(null, ray.ray.at(Math.max(camera.position.distanceTo(middle), size * 0.1), new THREE.Vector3()), true);
+    } else notes.close();
   }
 
   const on = {
@@ -234,14 +288,17 @@ function createView(host, { onSpeed, onWork } = {}) {
       e.stopPropagation();
       canvas.focus({ preventScroll: true });
       if (drag) return;
-      drag = { id: e.pointerId, button: e.button };
+      drag = { id: e.pointerId, button: e.button, far: 0 };
       canvas.setPointerCapture(e.pointerId);
-      canvas.style.cursor = "grabbing";
+      if (tool === "hand" || e.button !== 0) canvas.style.cursor = "grabbing";
     },
     pointermove: (e) => {
       if (!drag || e.pointerId !== drag.id) return;
       const dx = e.movementX, dy = e.movementY;
       if (!dx && !dy) return;
+      drag.far += Math.abs(dx) + Math.abs(dy);
+      if (drag.button === 0 && tool !== "hand" && drag.far < CLICK_PX) return;
+      canvas.style.cursor = "grabbing";
       touched = true;
       const reach = (size * speed) / 600;
       if (drag.button === 1 || (e.buttons & 3) === 3) {
@@ -256,7 +313,12 @@ function createView(host, { onSpeed, onWork } = {}) {
       } else turn(dx, dy);
       wake();
     },
-    pointerup: (e) => { if (drag?.id === e.pointerId) release(); },
+    pointerup: (e) => {
+      if (drag?.id !== e.pointerId) return;
+      const clicked = drag.button === 0 && tool !== "hand" && drag.far < CLICK_PX;
+      release();
+      if (clicked) click(e);
+    },
     pointercancel: () => release(),
     wheel: (e) => {
       e.preventDefault();
@@ -268,9 +330,14 @@ function createView(host, { onSpeed, onWork } = {}) {
       wake();
     },
     keydown: (e) => {
+      if (e.key === "Escape" && notes.escape()) {
+        e.preventDefault();
+        return e.stopPropagation();
+      }
       if (e.key === "Escape" || e.key === "Tab" || e.ctrlKey || e.metaKey || e.altKey) return;
       e.stopPropagation(); // flying never types into the chat or fires the app's shortcuts
       if (e.code === "KeyF") frameAll();
+      else if (TOOL_KEYS[e.code]) setTool(TOOL_KEYS[e.code]);
       else if (e.key === "Shift") keys.add("Shift");
       else if (MOVE[e.code] || LIFT[e.code]) {
         keys.add(e.code);
@@ -287,7 +354,7 @@ function createView(host, { onSpeed, onWork } = {}) {
   function release() {
     if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
     drag = null;
-    canvas.style.cursor = "grab";
+    canvas.style.cursor = CURSORS[tool];
   }
 
   // -------------------------------------------------------------------- scene
@@ -415,6 +482,7 @@ function createView(host, { onSpeed, onWork } = {}) {
     if (!placed && !touched) frameAll();
     if (nodes.size && !snap.pending) placed = true;
     crew.drawList();
+    notes.paint();
     wake();
   }
 
@@ -475,6 +543,7 @@ function createView(host, { onSpeed, onWork } = {}) {
     gridColor = new THREE.Color(line);
     accent = new THREE.Color(highlight);
     crew.setPalette([accent, ...agents.map((c) => new THREE.Color(c))]);
+    notes.setAccent(accent);
     if (grid) setGrid(size);
     wake();
   }
@@ -483,6 +552,7 @@ function createView(host, { onSpeed, onWork } = {}) {
   function setAgents(list) {
     crewList = list;
     crew.set(list, (id) => nodes.get(id));
+    notes.paint();
     wake();
   }
 
@@ -491,6 +561,8 @@ function createView(host, { onSpeed, onWork } = {}) {
     cancelAnimationFrame(frame);
     resizer.disconnect();
     effects.dispose();
+    notes.dispose();
+    bar.dispose();
     crew.dispose();
     for (const g of geometries.values()) g.dispose();
     for (const t of textures.values()) t.dispose();
@@ -508,13 +580,14 @@ function createView(host, { onSpeed, onWork } = {}) {
     canvas.remove();
   }
 
+  setTool(tool);
   return {
     apply, setAgents, setColors, dispose, replay, showPart,
     frameAll,
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
-    focus: () => canvas.focus({ preventScroll: true }),
+    focus,
     known: () => [...geometries.keys(), ...textures.keys()],
-    stats: () => ({ objects: nodes.size, building: effects.count(), cursors: crew.cursors(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
+    stats: () => ({ objects: nodes.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
   };
 }
 

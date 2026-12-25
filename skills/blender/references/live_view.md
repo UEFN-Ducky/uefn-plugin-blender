@@ -1,6 +1,6 @@
 ---
 description: "Show the person your Blender work live (Watch in 3D): call blender_live_view first, share one item name when several agents build one model, and load the watcher in every headless blender -b run, background script or job runner"
-keywords: "headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor"
+keywords: "headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor, notes, comment, feedback on the 3D view"
 metadata:
   label: "Live view"
 ---
@@ -14,6 +14,15 @@ The view's title is the `item`. A cursor with your chat's name goes to the part 
 The button stays above your chat until the person closes it, and only they open it again, with `/blender watch` in the chat box. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent.
 
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
+
+## Notes from the person
+
+In the view the person clicks a part, writes a note, adds pictures or files, and sends one or more notes to an agent. You get one message, "My notes on the 3D view": each note names the part, who made it, the spot in Blender coordinates, a picture of what they saw with the spot circled, and the files they attached.
+
+1. Open every picture and file first (`view_image` for pictures).
+2. Fix the named part itself, under the **same object name**, so the person sees it change on screen.
+3. You lead other agents? Decide per note: do small fixes yourself, and give a note about someone's part to the agent who made it, or to a new sub-agent when that one is gone. Pass on the words, the spot and the file paths. A walled sandbox can't open another chat's files: put a copy in it.
+4. Answer per note number what you changed.
 
 ## Open Blender
 

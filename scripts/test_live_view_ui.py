@@ -342,7 +342,7 @@ def test_flying_moves_the_camera_and_nothing_else(page) -> None:
     assert flown[:3] != looked[:3]
     assert _camera(page) == flown, "it stops when the key is let go"
     page.mouse.wheel(0, -100)
-    page.wait_for_function("document.querySelector('.dbl-speed').textContent !== 'Speed 1x'")
+    page.wait_for_function("document.querySelector('.dbl-speed').textContent !== '1x'")
     assert _camera(page) == flown, "wheel with the right button held sets the speed"
     page.mouse.up(button="right")
     page.keyboard.press("e")
@@ -365,6 +365,145 @@ def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
     page.keyboard.press("Escape")
     page.locator(".dbl-panel").wait_for(state="hidden")
     assert page.locator("canvas").count() == 0
+
+
+def _app(page) -> None:
+    """The two calls of the app a note needs."""
+    page.evaluate("""() => { window.saved = []; window.sent = []; window.answer = {run_id: 'r1'};
+        window.pywebview = {api: {save_chat_file: async (...a) => { window.saved.push(a); return {ok: true, path: 'C:/chat/' + a[1]}; },
+          send_message: async (...a) => { window.sent.push(a); return window.answer; }}}; }""")
+
+
+def _click_middle(page, dx: float = 0, dy: float = 0) -> None:
+    b = page.locator(".dbl-stage").bounding_box()
+    page.mouse.click(b["x"] + b["width"] / 2 + dx, b["y"] + b["height"] / 2 + dy)
+
+
+def _state(page) -> dict:
+    return page.evaluate("window.__view.stats()")
+
+
+def test_a_click_lights_a_part_and_its_note_goes_to_the_agent_with_files(page) -> None:
+    _app(page)
+    _open(page, cube_snapshot())
+    page.wait_for_function("window.__view.stats().building === 0")
+    before = _camera(page)
+    _click_middle(page)
+    box = page.locator(".dbl-notebox")
+    box.wait_for()
+    assert _state(page)["lit"] == "Cube0" and box.locator("b").inner_text() == "Cube0"
+    assert page.locator(".dbl-send").is_hidden(), "nothing written yet"
+    page.keyboard.press("v")
+    assert box.locator("textarea").input_value() == "", "selecting keeps the keys on the view"
+    box.locator("textarea").fill("make it <b>wider</b>")
+    page.locator(".dbl-send").wait_for()
+    box.locator("input[type=file]").set_input_files([{"name": "ref.png", "mimeType": "image/png", "buffer": b"png"}, {"name": "old.blend", "mimeType": "", "buffer": b"blend"}])
+    box.locator(".dbl-file", has_text="old.blend").wait_for()
+    assert box.locator(".dbl-file span").all_inner_texts() == ["Your view", "ref.png", "old.blend"]
+    box.locator("textarea").press("Enter")
+    assert box.is_hidden() and _state(page)["lit"] == "" and page.locator(".dbl-pin:visible").inner_text() == "1"
+    assert _camera(page) == before, "notes never move the person"
+    page.click(".dbl-go-send")
+    page.locator(".dbl-said").wait_for()
+    assert page.locator(".dbl-said").inner_text() == "Sent to the chat"
+    assert [(a[0], a[1]) for a in page.evaluate("window.saved")] == [("c1", "view.jpg"), ("c1", "ref.png"), ("c1", "old.blend")]
+    assert base64.b64decode(page.evaluate("window.saved[2][2]").split(",")[1]) == b"blend"
+    [(chat, text, mode, *_rest)] = page.evaluate("window.sent")
+    assert (chat, mode) == ("c1", "agent")
+    assert "1. Part `Cube0`" in text and "make it <b>wider</b>" in text
+    assert "- What I saw, my spot circled: C:/chat/view.jpg" in text and "- Attached: C:/chat/old.blend" in text
+    assert _state(page)["notes"] == 0 and page.locator(".dbl-send").is_hidden()
+    assert page.locator("#t").input_value() == ""
+
+
+def test_the_picture_with_a_note_shows_the_lit_part_and_the_spot(page) -> None:
+    _app(page)
+    _open(page, cube_snapshot())
+    page.wait_for_function("window.__view.stats().building === 0")
+    _click_middle(page)
+    size = page.evaluate("""async () => { const i = document.querySelector('.dbl-file img'); await i.decode();
+        const c = new OffscreenCanvas(i.naturalWidth, i.naturalHeight).getContext('2d'); c.drawImage(i, 0, 0);
+        const d = c.getImageData(0, 0, i.naturalWidth, i.naturalHeight).data, seen = new Set();
+        for (let k = 0; k < d.length; k += 40) seen.add((d[k] >> 5) + ',' + (d[k + 1] >> 5) + ',' + (d[k + 2] >> 5));
+        return [i.naturalWidth, seen.size]; }""")
+    assert size[0] > 300 and size[1] > 4, "a real picture, not one flat color"
+
+
+def test_several_notes_stay_on_their_parts_and_go_to_the_agent_the_person_picks(page) -> None:
+    _app(page)
+    _team(page)
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.locator(".dbl-agent").nth(1).locator(".dbl-go").click()
+    page.click(".dbl-tool-comment")
+    _click_middle(page)
+    page.keyboard.type("wasd: softer seat")  # the box has the keys at once: typing never flies
+    assert _state(page)["open"] == "Cube0"
+    page.locator(".dbl-agent").nth(2).locator(".dbl-go").click()
+    first = page.locator(".dbl-pin").first
+    page.wait_for_timeout(200)
+    assert first.is_hidden(), "its part is out of sight"
+    _click_middle(page)
+    page.keyboard.type("darker rim")
+    page.keyboard.press("Enter")
+    b = page.locator(".dbl-stage").bounding_box()
+    page.mouse.click(b["x"] + 12, b["y"] + 40)  # next to the model: a note on the whole of it
+    page.keyboard.type("lower it")
+    page.keyboard.press("Enter")
+    assert page.locator(".dbl-count").inner_text() == "3 notes"
+    page.click(".dbl-count")
+    rows = page.locator(".dbl-list .dbl-pick")
+    assert [r.split("\n")[0] for r in rows.all_inner_texts()] == ["1. wasd: softer seat", "2. darker rim", "3. lower it"]
+    rows.nth(0).click()
+    page.wait_for_timeout(200)
+    assert first.is_visible() and _state(page)["open"] == "Cube0", "the list takes the person to the note"
+    page.keyboard.press("Escape")
+    assert page.locator(".dbl-panel").is_visible() and page.locator(".dbl-notebox").is_hidden(), "Escape closes the note only"
+    page.click(".dbl-to")
+    assert page.evaluate("""() => { const bar = document.querySelector('.dbl-bottom'), pin = document.querySelector('.dbl-pin');
+        return Boolean(pin.compareDocumentPosition(bar) & Node.DOCUMENT_POSITION_FOLLOWING); }"""), "menus cover the pins"
+    assert [r.split("\n")[0] for r in rows.all_inner_texts()] == ["Hypercar", "Interior ducky", "Seat <b>ducky", "Wheel ducky"]
+    rows.nth(1).click()
+    page.evaluate("window.answer = {queued: true}")
+    page.click(".dbl-go-send")
+    page.locator(".dbl-said", has_text="Interior ducky is busy and takes it next").wait_for()
+    [sent] = page.evaluate("window.sent")
+    assert sent[0] == "a" and "of Hypercar" not in sent[1]
+    assert "Part `Cube0`, made by Seat <b>ducky" in sent[1] and "3. The whole model" in sent[1]
+
+
+def test_the_hand_never_selects_a_drag_never_clicks_and_unsent_notes_are_kept(page) -> None:
+    _app(page)
+    _open(page, cube_snapshot())
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.keyboard.press("h")
+    assert page.locator(".dbl-tool-hand").get_attribute("aria-pressed") == "true"
+    _click_middle(page)
+    assert _state(page)["open"] == ""
+    page.keyboard.press("v")
+    b = page.locator(".dbl-stage").bounding_box()
+    before = _camera(page)
+    page.mouse.move(b["x"] + b["width"] / 2, b["y"] + b["height"] / 2)
+    page.mouse.down()
+    page.mouse.move(b["x"] + b["width"] / 2 + 30, b["y"] + b["height"] / 2, steps=5)
+    page.mouse.up()
+    assert _state(page)["open"] == "" and _camera(page) != before
+    page.keyboard.press("f")
+    page.wait_for_timeout(120)
+    _click_middle(page)
+    page.keyboard.press("Escape")
+    assert _state(page)["notes"] == 0, "an empty note leaves nothing behind"
+    _click_middle(page)
+    page.locator(".dbl-notebox textarea").fill("keep me")
+    page.click(".dbl-close")
+    page.click(".dbl-pill")
+    page.locator(".dbl-send").wait_for()
+    page.evaluate("window.answer = {run_id: '', error: 'no such chat'}")
+    page.click(".dbl-go-send")
+    page.locator(".dbl-said", has_text="Not sent: no such chat").wait_for()
+    assert page.locator(".dbl-count").inner_text() == "1 note", "a failed send loses nothing"
+    page.click(".dbl-count")
+    page.locator(".dbl-list .dbl-ghost").click()
+    assert _state(page)["notes"] == 0 and page.locator(".dbl-send").is_hidden()
 
 
 def _prefs(page, **prefs) -> None:

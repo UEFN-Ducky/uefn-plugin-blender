@@ -6,8 +6,10 @@
  * All of it is HTML over the canvas, so a name is sharp at any distance.
  */
 import * as THREE from "three";
+import { el } from "./dom.js";
 
 const LINGER_MS = 2500; // a cursor stays this long after its agent stopped
+const TOOLBAR = 50; // markers stay above the toolbar
 const ARROW = "M2 2l6.5 17 2.6-7 7-2.6z";
 const CSS = `
 .dbl-crew{position:absolute;inset:0;overflow:hidden;pointer-events:none;font:12px/1.4 var(--font-ui,inherit);color:var(--fg)}
@@ -31,13 +33,6 @@ const CSS = `
 .dbl-agent.is-idle b{color:var(--fg-dim)}
 .dbl-crew .dbl-go{flex:none;padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:none}
 .dbl-crew .dbl-go:hover{background:var(--bg-hover,var(--border))}`;
-
-function el(tag, cls, text) {
-  const n = document.createElement(tag);
-  if (cls) n.className = cls;
-  if (text) n.textContent = text;
-  return n;
-}
 
 export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
@@ -219,7 +214,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     }
     const x = eye.x || 1e-6, y = -eye.y;
     const wide = a.mark.offsetWidth, tall = a.mark.offsetHeight;
-    const room = Math.min((w / 2 - wide / 2 - 8) / Math.abs(x), (h / 2 - tall / 2 - 8) / Math.max(Math.abs(y), 1e-6));
+    const room = Math.min((w / 2 - wide / 2 - 8) / Math.abs(x), (h / 2 - tall / 2 - 8 - (y > 0 ? TOOLBAR : 0)) / Math.max(Math.abs(y), 1e-6));
     a.mark.firstChild.style.transform = `rotate(${Math.atan2(y, x).toFixed(3)}rad)`;
     a.mark.style.transform = `translate(${(w / 2 + x * room - wide / 2).toFixed(1)}px,${(h / 2 + y * room - tall / 2).toFixed(1)}px)`;
   }
@@ -270,6 +265,17 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     where: (id) => agents.get(id)?.node,
     forget(node) { for (const a of agents.values()) if (a.node === node) a.node = null; },
     color: (id) => agents.get(id)?.color,
+    name: (id) => agents.get(id)?.name || "",
+    /** The chats behind the list, leads first: several runs of one chat ("id#0", "id#1") are one. */
+    people() {
+      const out = new Map();
+      for (const [a] of tree()) {
+        const id = a.id.split("#")[0], known = out.get(id);
+        if (known) known.running ||= a.running;
+        else if (id) out.set(id, { id, name: a.name, running: a.running });
+      }
+      return [...out.values()];
+    },
     setPalette(colors) {
       palette = colors;
       agents.forEach(paint);

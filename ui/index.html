@@ -33,9 +33,6 @@
     #note { position: absolute; inset: 0; pointer-events: none; }
     #note .dk-btn { pointer-events: auto; }
     [hidden] { display: none !important; }
-    .foot { display: flex; flex-wrap: wrap; gap: 4px 14px; min-height: 26px; padding: 6px 8px 0; color: var(--muted); font-size: 12px; }
-    .foot b { color: var(--fg-dim); font-weight: 600; }
-    #speed { margin-left: auto; }
     #parts-side { width: 200px; }
     #parts .dk-nav-item span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     #parts .dk-nav-item span:last-child { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
@@ -61,15 +58,9 @@
         <button class="dk-btn dk-btn--secondary" id="start" hidden>Start Blender</button>
         <button class="dk-btn dk-btn--secondary" id="save" hidden>Save a copy</button>
         <button class="dk-btn dk-btn--danger" id="stop" hidden>Stop this run</button>
-        <button class="dk-btn dk-btn--ghost" id="replay">Replay build</button>
-        <button class="dk-btn dk-btn--ghost" id="fit">Show everything</button>
       </div>
       <div class="dk-error" id="error" role="alert" hidden></div>
       <div id="stage"><div id="note" class="dk-empty"></div></div>
-      <div class="foot">
-        <span><b>Right mouse</b> look</span><span><b>W A S D</b> fly</span><span><b>Q E</b> down, up</span>
-        <span><b>Wheel</b> zoom</span><span><b>F</b> show everything</span><span id="speed">Speed 1x</span>
-      </div>
     </main>
     <aside class="dk-sidebar dk-sidebar--right" id="parts-side" aria-label="Parts">
       <div class="dk-sidebar__title" id="parts-title">Parts</div>

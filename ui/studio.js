@@ -7,7 +7,7 @@
 
   var OPEN = "open"; // the pick for the open Blender; a headless run is picked as "run:<chat>"
   var $ = function (id) { return document.getElementById(id); };
-  var CHANNEL = "uefn-plugin-ui";
+  var CHANNEL = "uefn-plugin-ui", NOTES = "uefn-ducky-blender-notes";
   var waiting = {}, asked = 0;
   var state = { online: false, runs: [], files: [] };
   var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
@@ -177,12 +177,13 @@
     if (view) view.dispose();
     view = null;
     working = [];
-    $("speed").textContent = "Speed 1x";
     note("Loading the scene");
     try {
       view = window.__duckyBlenderView.createView($("stage"), {
-        onSpeed: function (v) { $("speed").textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
+        key: pick,
+        chat: function () { var r = run(); return r && r.chat ? { id: r.chat, name: r.title } : null; },
         onWork: function (list) { working = list; paint(); },
+        onSend: sendNotes,
       });
     } catch (err) {
       return note("This PC can't show 3D here", err.message);
@@ -190,6 +191,27 @@
     recolor();
     parts();
     poll(0);
+  }
+
+  /** This page can't reach the chats: ui/boot.js in the app's own window sends the notes. */
+  function sendNotes(out) {
+    var r = run(), id = "notes-" + (++asked);
+    return new Promise(function (resolve, reject) {
+      var late = setTimeout(function () { end(reject, new Error("the app didn't answer")); }, 60000);
+      function end(how, value) {
+        clearTimeout(late);
+        window.removeEventListener("message", hear);
+        how(value);
+      }
+      function hear(ev) {
+        var d = ev.data;
+        if (ev.source !== parent || !d || d.channel !== NOTES || d.id !== id) return;
+        if (d.ok) end(resolve, d.text);
+        else end(reject, new Error(d.text));
+      }
+      window.addEventListener("message", hear);
+      parent.postMessage({ channel: NOTES, id: id, out: out, item: r ? r.item || r.title : "" }, "*");
+    });
   }
 
   function poll(wait) {
@@ -244,8 +266,6 @@
     var b = e.target.closest("[data-key]");
     if (b && view) view.showPart(b.dataset.key);
   };
-  $("replay").onclick = function () { if (view) { view.replay(); view.focus(); } };
-  $("fit").onclick = function () { if (view) { view.frameAll(); view.focus(); } };
   $("start").onclick = function () { act(this, function () { return rpc("studio_start", {}).then(look); }); };
   $("save").onclick = function () {
     act(this, function () {
