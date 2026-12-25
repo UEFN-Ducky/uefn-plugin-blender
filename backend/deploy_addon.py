@@ -27,6 +27,7 @@ ADDON_ID = "mcp"
 MIN_BLENDER = "5.1"
 STARTUP_NAME = "uefn_ducky_blender_mcp.py"
 STAMP_NAME = "uefn_ducky_blender_mcp.stamp"
+LIVE_NAME = "uefn_ducky_live.py"  # shows headless runs in the app's live view
 _LEGACY_ADDON = "blendermcp"
 _LEGACY_STARTUP = "uefn_ducky_blendermcp.py"
 LOCKED_HOST = "localhost"
@@ -122,10 +123,9 @@ def _legacy_present(ver_root: Path) -> bool:
 
 def source_stamp(root: Path) -> str:
     addon = root / "assets" / ADDON_ID / "blender_manifest.toml"
-    startup = root / "assets" / "startup" / STARTUP_NAME
     h = hashlib.sha256()
-    h.update(addon.read_bytes() if addon.is_file() else b"")
-    h.update(startup.read_bytes() if startup.is_file() else b"")
+    for path in (addon, *(root / "assets" / "startup" / name for name in (STARTUP_NAME, LIVE_NAME))):
+        h.update(path.read_bytes() if path.is_file() else b"")
     return h.hexdigest()[:16]
 
 
@@ -538,6 +538,7 @@ def deploy_addon(*, root: Path | None = None, roots: list[Path] | None = None) -
             startup_dir.mkdir(parents=True, exist_ok=True)
             _copy_tree(addon_src, ext_dir / ADDON_ID)
             shutil.copy2(startup_src, startup_dir / STARTUP_NAME)
+            shutil.copy2(startup_src.with_name(LIVE_NAME), startup_dir / LIVE_NAME)
             _stamp_path(ver_root).write_text(stamp, encoding="utf-8")
             deployed.append(str(ver_root))
         except OSError as exc:

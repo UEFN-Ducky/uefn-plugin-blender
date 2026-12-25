@@ -1,5 +1,6 @@
 __pycache__/
 deploy/
+node_modules/
 
 # Build output — never commit
 *.pyc

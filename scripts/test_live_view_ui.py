@@ -1,0 +1,245 @@
+"""The live view button and viewer in a real (headless) browser: a stand-in for the app's chat
+page, its push bus and its plugin host, with ui/boot.js and ui/viewer.min.js as shipped."""
+
+from __future__ import annotations
+
+import base64
+import functools
+import http.server
+import json
+import struct
+import threading
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[1]
+
+PAGE = """<!doctype html><meta charset="utf-8"><style>
+:root{--bg:#15161a;--card:#1e2026;--card-hover:#262932;--bg-hover:#2a2d36;--fg:#eee;--fg-dim:#aab;--muted:#778;
+--border:#333845;--border-light:#445;--border-focus:#6af;--accent:#6af;--green:#4c8;--radius:12px;--radius-sm:8px;
+--font-ui:system-ui;--shadow-md:0 4px 12px #0006;--shadow-lg:0 12px 32px #0008}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui}
+.editor-group{position:absolute;inset:0;display:flex;flex-direction:column}
+.chat-pane-root{flex:1;display:flex;flex-direction:column}.chat-pane-root--hidden{display:none}
+.log{flex:1}.chat-pane-input-area{padding:0 24px 24px}textarea{width:100%;height:80px;box-sizing:border-box}
+</style><div class="editor-group is-focused"><div class="editor-tab is-active" data-tab-id="chat:c1">Chat</div>
+<div class="chat-pane-root"><div class="log"></div><div class="chat-pane-input-area"><textarea id="t"></textarea></div></div></div>
+<script>
+window.__pushes = []; window.__calls = [];
+window.__uefnPanelPush = (e) => window.__pushes.push(e.type);
+window.__reply = () => ({ok: false, offline: true, error: "Blender isn't open"});
+window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => { window.__calls.push([m, p]); return window.__reply(p); }})};
+window.activity = (phase, conv = "c1", extra = {}) => window.__uefnPanelPush(
+  {type: "blender_activity", plugin_id: "blender", conv_id: conv, phase, summary: "", at: Date.now(), ...extra});
+</script><script src="/ui/boot.js?t=1"></script>"""
+
+
+def cube_snapshot(rev: str = "1:1", x: float = 0.0, objects: int = 1) -> dict:
+    b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
+    pos, nor, idx = b"", b"", b""
+    for face in range(6):
+        axis, sign = face // 2, 1 if face % 2 else -1
+        for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            p = [0, 0, 0]
+            p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = sign, u, v
+            pos += struct.pack("<3f", *p)
+            n = [0, 0, 0, 0]
+            n[axis] = 127 * sign
+            nor += struct.pack("4b", *n)
+        idx += struct.pack("<6I", *(face * 4 + i for i in (0, 1, 2, 0, 2, 3)))
+    mesh = {"verts": 24, "tris": 12, "simplified": False, "groups": [[0, 36, 0]],
+            "pos": b64(pos), "nor": b64(nor), "idx": b64(idx), "uvs": ""}
+    return {
+        "ok": True, "same": False, "rev": rev, "file": "", "scene": "Scene", "pending": 0, "skipped": 0, "ms": 2,
+        "objects": [{"id": f"Cube{i}", "mesh": "mesh:cube", "materials": ["Red"], "wire": False,
+                     "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x + i * 3, 0, 0, 1]} for i in range(objects)],
+        "materials": {"Red": {"color": [0.8, 0.02, 0.02], "metal": 0, "rough": 0.5, "alpha": 1}},
+        "meshes": {"mesh:cube": mesh}, "images": {},
+    }
+
+
+class _Handler(http.server.SimpleHTTPRequestHandler):
+    def do_GET(self) -> None:
+        if self.path != "/":
+            return super().do_GET()
+        body = PAGE.encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args: object) -> None:
+        return
+
+
+@pytest.fixture()
+def page():
+    sync_api = pytest.importorskip("playwright.sync_api")
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), functools.partial(_Handler, directory=str(ROOT)))
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        with sync_api.sync_playwright() as pw:
+            try:
+                browser = pw.chromium.launch(channel="msedge", args=["--enable-unsafe-swiftshader"])
+            except sync_api.Error:
+                pytest.skip("no Microsoft Edge")
+            tab = browser.new_page(viewport={"width": 1100, "height": 800})
+            errors: list[str] = []
+            tab.on("pageerror", lambda e: errors.append(str(e)))
+            tab.goto(f"http://127.0.0.1:{server.server_address[1]}/")
+            # Hands the test the view boot.js makes, to read the camera.
+            tab.evaluate("""() => { let lib; Object.defineProperty(window, "__duckyBlenderView", {configurable: true,
+                get: () => lib, set: (v) => { const make = v.createView;
+                lib = {createView: (...a) => (window.__view = make(...a))}; }}); }""")
+            yield tab
+            assert errors == []
+            browser.close()
+    finally:
+        server.shutdown()
+
+
+def _open(page, snap: dict) -> None:
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", snap)
+    page.evaluate("activity('done')")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects > 0")
+
+
+def _camera(page) -> list[float]:
+    page.wait_for_timeout(120)
+    return page.evaluate("[...window.__view.stats().camera, ...window.__view.stats().rotation]")
+
+
+def test_the_button_shows_only_while_blender_is_used_and_sits_above_the_chat_box(page) -> None:
+    assert page.locator(".dbl-root").count() == 0
+    page.evaluate("activity('done', 'c1', {at: Date.now() - 3600e3})")
+    assert page.locator(".dbl-root").count() == 0, "an hour-old call from the backlog shows nothing"
+    page.evaluate("activity('start')")
+    pill, box = page.locator(".dbl-pill"), page.locator(".chat-pane-input-area")
+    pill.wait_for()
+    assert "is-running" in pill.get_attribute("class")
+    p, b = pill.bounding_box(), box.bounding_box()
+    assert p["y"] + p["height"] <= b["y"] and p["x"] + p["width"] <= b["x"] + b["width"]
+    page.evaluate("activity('done')")
+    assert "is-running" not in pill.get_attribute("class")
+    assert page.evaluate("window.__pushes.length") == 3, "every push still reaches the app"
+    assert page.evaluate("window.__calls.length") == 0, "a closed view asks Blender for nothing"
+    page.evaluate("document.querySelector('.chat-pane-root').classList.add('chat-pane-root--hidden')")
+    pill.wait_for(state="hidden")
+
+
+def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
+    _open(page, cube_snapshot())
+    assert page.locator(".dbl-panel").is_visible() and page.locator(".dbl-pill").is_hidden()
+    assert page.evaluate("window.__view.stats().building") == 1, "the first part builds itself"
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.wait_for_timeout(200)
+    # The red cube is really on the canvas.
+    shot = page.locator(".dbl-stage").screenshot()
+    red = page.evaluate("""async (b64) => { const i = new Image(); i.src = "data:image/png;base64," + b64; await i.decode();
+        const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0);
+        const d = c.getImageData(0, 0, i.width, i.height).data; let n = 0;
+        for (let k = 0; k < d.length; k += 4) if (d[k] > 110 && d[k + 1] < 90 && d[k + 2] < 90) n++;
+        return n / (i.width * i.height); }""", base64.b64encode(shot).decode())
+    assert red > 0.03, red
+    after = cube_snapshot("1:2", objects=3)
+    after["meshes"] = {}  # the view already has that mesh
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", after)
+    page.evaluate("activity('done', 'c1', {summary: 'added Cube1'})")
+    page.wait_for_function("window.__view.stats().objects === 3")
+    assert page.evaluate("window.__calls.at(-1)[1].known.includes('mesh:cube')")
+    assert page.locator(".dbl-status").inner_text() == "Added Cube1"
+    assert page.evaluate("window.__view.stats().building") == 2, "only the new parts build"
+    page.wait_for_function("window.__view.stats().building === 0")
+
+
+def test_moved_reshaped_and_deleted_parts_play_and_settle(page) -> None:
+    _open(page, cube_snapshot(objects=3))
+    page.wait_for_function("window.__view.stats().building === 0")
+    after = cube_snapshot("1:3", x=0.5, objects=2)
+    after["meshes"]["mesh:new"] = after["meshes"].pop("mesh:cube")
+    after["objects"][0]["mesh"] = "mesh:new"
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", after)
+    page.evaluate("activity('done')")
+    page.wait_for_function("window.__view.stats().objects === 2")
+    assert page.evaluate("window.__view.stats().building") == 3, "one reshapes, one glides, one dissolves"
+    page.wait_for_function("window.__view.stats().building === 0")
+    assert sorted(page.evaluate("window.__view.known()")) == ["mesh:cube", "mesh:new"]
+    page.click(".dbl-replay")
+    assert page.evaluate("window.__view.stats().building") == 2
+    page.wait_for_function("window.__view.stats().building === 0")
+
+
+def test_a_headless_run_is_read_by_chat_and_never_waits_for_the_open_blender(page) -> None:
+    snap = {**cube_snapshot("run:1"), "running": True, "script": "car.py"}
+    page.evaluate("""s => { window.__reply = (p) => p.source !== "headless" ? {ok: false, offline: true} :
+        p.since === s.rev ? {ok: true, same: true, rev: s.rev, running: false} : s; }""", snap)
+    page.evaluate("activity('start', 'other')")  # another chat keeps the open Blender busy
+    page.evaluate("activity('look', 'c1', {source: 'headless'})")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects === 1")
+    first = page.evaluate("window.__calls[0][1]")
+    assert (first["source"], first["chat"]) == ("headless", "c1")
+    page.wait_for_function("document.querySelector('.dbl-status').textContent === 'Built by car.py'")
+
+
+def test_flying_moves_the_camera_and_nothing_else(page) -> None:
+    _open(page, cube_snapshot())
+    stage = page.locator(".dbl-stage").bounding_box()
+    cx, cy = stage["x"] + stage["width"] / 2, stage["y"] + stage["height"] / 2
+    start = _camera(page)
+    page.mouse.move(cx, cy)
+    page.mouse.down(button="right")
+    page.mouse.move(cx + 80, cy + 20, steps=4)
+    looked = _camera(page)
+    assert looked[:3] == start[:3] and looked[4] != start[4], "right drag only turns"
+    page.keyboard.down("w")
+    page.wait_for_timeout(250)
+    page.keyboard.up("w")
+    flown = _camera(page)
+    assert flown[:3] != looked[:3]
+    assert _camera(page) == flown, "it stops when the key is let go"
+    page.mouse.wheel(0, -100)
+    page.wait_for_function("document.querySelector('.dbl-speed').textContent !== 'Speed 1x'")
+    assert _camera(page) == flown, "wheel with the right button held sets the speed"
+    page.mouse.up(button="right")
+    page.keyboard.press("e")
+    page.mouse.wheel(0, -100)
+    assert _camera(page) != flown
+    page.keyboard.press("f")
+    assert _camera(page)[:3] == pytest.approx(start[:3], abs=1e-3), "F shows everything again"
+    assert page.locator("#t").input_value() == "", "flying never types into the chat"
+    assert {c[0] for c in page.evaluate("window.__calls")} == {"live_view"}, "the view can only read"
+
+
+def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
+    page.evaluate("activity('start')")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view")
+    page.wait_for_timeout(900)
+    assert page.evaluate("window.__calls.length") == 0
+    page.evaluate("activity('error')")
+    page.wait_for_function("document.querySelector('.dbl-note').textContent === \"Blender isn't open\"")
+    page.keyboard.press("Escape")
+    page.locator(".dbl-panel").wait_for(state="hidden")
+    assert page.locator("canvas").count() == 0
+
+
+def test_bigger_and_unload(page) -> None:
+    _open(page, cube_snapshot())
+    small = page.locator(".dbl-panel").bounding_box()
+    page.click(".dbl-grow")
+    assert page.locator(".dbl-panel").bounding_box()["height"] > small["height"]
+    page.keyboard.press("Escape")
+    assert page.locator(".dbl-panel").bounding_box()["height"] == small["height"]
+    page.evaluate("window.__duckyPluginBootCleanups.blender()")
+    assert page.locator(".dbl-root").count() == 0
+    page.evaluate("activity('done')")
+    assert page.locator(".dbl-root").count() == 0
+
+
+def test_manifest_loads_the_boot_script() -> None:
+    boots = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["contributes"]["shell.boot"]
+    assert [b["entry"] for b in boots] == ["ui/boot.js"] and (ROOT / "ui" / "viewer.min.js").is_file()

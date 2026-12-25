@@ -1,0 +1,324 @@
+"""The live view: read-only, each mesh sent once, headless runs found by chat, never raises."""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import os
+import struct
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+HERE = Path(__file__).resolve().parent
+SCRIPT = HERE.parent / "assets" / "startup" / "uefn_ducky_live.py"
+
+
+def _load(name: str):
+    spec = importlib.util.spec_from_file_location(f"blender_{name}", HERE / f"{name}.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+lv = _load("live_view")
+
+
+def _file(head: dict, body: bytes) -> bytes:
+    raw = json.dumps(head).encode()
+    return struct.pack("<I", len(raw)) + raw + body
+
+
+def test_unpack_cuts_each_array_out() -> None:
+    body = bytes(range(12)) + b"norm" + b"i" * 12 + b"u" * 8 + b"RGBA"
+    head = {"blobs": {"mesh:a": {"verts": 1, "tris": 1, "uv": True, "at": 0, "size": 36},
+                      "img:a": {"w": 1, "h": 1, "at": 36, "size": 4}}}
+    out = lv.unpack(_file(head, body))
+    mesh = out["meshes"]["mesh:a"]
+    assert base64.b64decode(mesh["pos"]) == bytes(range(12))
+    assert base64.b64decode(mesh["nor"]) == b"norm" and base64.b64decode(mesh["uvs"]) == b"u" * 8
+    assert base64.b64decode(out["images"]["img:a"]["rgba"]) == b"RGBA"
+    with pytest.raises(ValueError):
+        lv.unpack(_file(head, body[:-1]))
+
+
+@pytest.mark.parametrize("exc, flag", [(TimeoutError("slow"), "busy"), (ConnectionError("closed"), "offline")])
+def test_busy_and_closed_blender_are_answers_not_errors(tmp_path: Path, exc: Exception, flag: str) -> None:
+    def run(_code: str) -> dict:
+        raise exc
+
+    out = lv.snapshot(run, SCRIPT, str(tmp_path))
+    assert out["ok"] is False and out[flag] is True
+    assert lv.snapshot(lambda _c: {"same": True, "rev": "1:2"}, SCRIPT, str(tmp_path))["same"] is True  # lock is free again
+
+
+def test_a_blender_traceback_is_cut_to_its_last_line(tmp_path: Path) -> None:
+    def run(_code: str) -> dict:
+        raise RuntimeError("Traceback\n  File x\nKeyError: 'a'")
+
+    assert lv.snapshot(run, SCRIPT, str(tmp_path))["error"] == "KeyError: 'a'"
+
+
+def test_keys_from_the_window_cannot_break_out_of_the_code() -> None:
+    known, since = ["\"]')\nimport os #", "@PATH@"], "\"; 1/0 #"
+    code = lv.snapshot_code(SCRIPT, "C:\\a b\\x.snap", known, since)
+    call = next(ln for ln in code.splitlines() if ln.startswith("result"))
+    seen: list = []
+    live = type("Live", (), {"snapshot_to_file": staticmethod(lambda *a: seen.extend(a))})
+    exec(call, {"json": json, "live": live})
+    assert seen == ["C:\\a b\\x.snap", known, since, lv.BUDGET]
+
+
+def _sandbox(root: Path, chat: str, age: float = 0.0) -> Path:
+    local = root / chat / "appdata" / "Local"
+    local.mkdir(parents=True)
+    used = root / chat / ".last_used"
+    used.write_text("0")
+    os.utime(used, (time.time() - age,) * 2)
+    return local
+
+
+def test_sandboxes_in_use_get_the_watcher(tmp_path: Path) -> None:
+    fresh = _sandbox(tmp_path / "a", "chat-1")
+    _sandbox(tmp_path / "b", "chat-2", age=7200)
+    found = lv.sandboxes([tmp_path / "a", tmp_path / "b", tmp_path / "missing"])
+    assert found == {"chat-1": fresh}
+    placed = Path(lv.place_script(SCRIPT, lv.feed_dir(fresh)))
+    assert placed == fresh / "UEFN-Ducky" / "blender_live" / "uefn_ducky_live.py" and placed.read_bytes() == SCRIPT.read_bytes()
+    before = placed.stat().st_mtime_ns
+    lv.place_script(SCRIPT, lv.feed_dir(fresh))
+    assert placed.stat().st_mtime_ns == before, "an up-to-date copy is left alone"
+
+
+def test_a_folder_without_runs_is_an_answer(tmp_path: Path) -> None:
+    assert lv.feed(tmp_path)["ok"] is False
+
+
+class _Api:
+    def __init__(self, folder: Path) -> None:
+        self.folder, self.tools, self.rpcs, self.probe = folder, {}, {}, None
+
+    def tool(self, name: str = "", **_kw):
+        return lambda fn: self.tools.setdefault(name, fn)
+
+    def register_panel_rpc(self, name: str, fn) -> None:
+        self.rpcs[name] = fn
+
+    def connection(self, fn, **_kw) -> None:
+        self.probe = fn
+
+    def local_dir(self, _name: str = "") -> str:
+        return str(self.folder)
+
+    def log(self, _msg: str) -> None:
+        pass
+
+
+def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = importlib.util.spec_from_file_location(
+        "blender_plugin_under_test", HERE / "__init__.py", submodule_search_locations=[str(HERE)])
+    plugin = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, plugin)
+    spec.loader.exec_module(plugin)
+    pushed: list[dict] = []
+    host = type(sys)("backend.plugin_api")
+    host.push_ui_event, host._resolve_ask_user_conv_id = pushed.append, lambda: "chat-9"
+    monkeypatch.setitem(sys.modules, "backend.plugin_api", host)
+    monkeypatch.setattr(plugin, "ensure_live", lambda **_kw: {})
+    monkeypatch.setattr(plugin, "plugin_root", lambda: HERE.parent)
+    monkeypatch.setattr(plugin, "_socket_live", lambda: (False, "Offline"))
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "own"))
+    monkeypatch.setattr(plugin.live_view, "sandbox_roots", lambda: [tmp_path / "boxes"])
+    api = _Api(tmp_path)
+    plugin.register(api)
+
+    # A call that changes the scene, then one that fails.
+    monkeypatch.setattr(plugin, "_execute", lambda code, **_kw: {"result": {"names": []}})
+    api.tools["blender_execute_blender_code"]("result = {}")
+    monkeypatch.setattr(plugin, "_execute", lambda code, **_kw: 1 / 0)
+    assert "Error" in api.tools["blender_execute_blender_code"]("boom")
+    assert [e["phase"] for e in pushed] == ["start", "done", "start", "error"]
+    assert {(e["type"], e["plugin_id"], e["conv_id"], e["source"]) for e in pushed} == {
+        ("blender_activity", "blender", "chat-9", "open")}
+
+    # A headless run in another chat's sandbox: found by the connection check, once per change.
+    pushed.clear()
+    base = lv.feed_dir(_sandbox(tmp_path / "boxes", "chat-1"))
+    api.probe()
+    assert (base / "uefn_ducky_live.py").is_file() and not pushed
+    (base / "runs").mkdir()
+    head = {"rev": 1, "done": True, "objects": [], "materials": {}, "pending": 0, "script": "car.py"}
+    (base / "runs" / "1-2.json").write_text(json.dumps(head))
+    api.probe()
+    api.probe()
+    assert [(e["conv_id"], e["source"], e["phase"]) for e in pushed] == [("chat-1", "headless", "look")]
+    out = api.rpcs["live_view"](known=[], since="", source="headless", chat="chat-1")
+    assert out["ok"] and out["script"] == "car.py" and out["running"] is False
+    assert api.rpcs["live_view"](source="headless", chat="../x")["ok"] is False, "only a chat's own sandbox"
+
+
+# Everything below runs in a Blender of its own (background, factory settings): never the
+# person's open one.
+def _blender() -> str:
+    exe = _load("deploy_addon").installed_blender_exe()
+    if not exe:
+        pytest.skip("no Blender 5.1+ installed")
+    return exe
+
+
+_OPEN_BLENDER = r'''
+import importlib.util, os, sys, tempfile, traceback
+from pathlib import Path
+import bpy
+try:
+    spec = importlib.util.spec_from_file_location("lv", sys.argv[-2])
+    lv = importlib.util.module_from_spec(spec); spec.loader.exec_module(lv)
+    folder = tempfile.mkdtemp()
+
+    def run(code):
+        ns = {"result": {}}
+        exec(code, ns)
+        return ns["result"]
+
+    def shot(known=(), since=""):
+        out = lv.snapshot(run, Path(sys.argv[-1]), folder, list(known), since)
+        assert out["ok"], out
+        return out
+
+    def names():
+        return {k: sorted(x.name for x in getattr(bpy.data, k)) for k in ("objects", "meshes", "materials", "images")}
+
+    bpy.ops.object.select_all(action="SELECT"); bpy.ops.object.delete()
+    bpy.ops.mesh.primitive_cube_add(size=2, location=(1, 2, 3))
+    cube = bpy.context.object
+    mat = bpy.data.materials.new("Red"); mat.use_nodes = True
+    mat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.8, 0.1, 0.05, 1)
+    cube.data.materials.append(mat)
+    before = names()
+    first = shot()
+    assert names() == before, "the snapshot must leave nothing behind"
+    (obj,), (mesh,) = first["objects"], first["meshes"].values()
+    assert obj["id"] == "Cube" and obj["matrix"][12:15] == [1, 2, 3]
+    assert mesh["tris"] == 12 and mesh["verts"] == 24, mesh["verts"]
+    assert abs(first["materials"]["Red"]["color"][0] - 0.8) < 1e-5
+
+    assert shot(first["meshes"], first["rev"])["same"], "nothing changed"
+
+    cube.location.x = 9; bpy.context.view_layer.update()
+    moved = shot(first["meshes"], first["rev"])
+    assert not moved["same"] and not moved["meshes"] and moved["objects"][0]["matrix"][12] == 9
+
+    cube.modifiers.new("Sub", "SUBSURF").levels = 2
+    assert next(iter(shot(first["meshes"])["meshes"].values()))["tris"] == 192, "modifiers count"
+    cube.modifiers.clear()
+
+    # A textured plane, a text object, 50 copies of one mesh, a wire cutter, a hidden object.
+    img = bpy.data.images.new("Tex", 1024, 1024); img.generated_color = (0, 1, 0, 1)
+    bpy.ops.mesh.primitive_plane_add(); plane = bpy.context.object
+    tex = bpy.data.materials.new("Tex"); tex.use_nodes = True
+    node = tex.node_tree.nodes.new("ShaderNodeTexImage"); node.image = img
+    tex.node_tree.links.new(node.outputs[0], tex.node_tree.nodes["Principled BSDF"].inputs["Base Color"])
+    plane.data.materials.append(tex)
+    bpy.ops.object.text_add()
+    for i in range(50):
+        copy = bpy.data.objects.new("Copy", cube.data); copy.location = (i, 9, 0)
+        bpy.context.collection.objects.link(copy)
+    cutter = bpy.data.objects.new("Cutter", cube.data); cutter.display_type = "WIRE"
+    bpy.context.collection.objects.link(cutter)
+    hidden = bpy.data.objects.new("Hidden", cube.data); bpy.context.collection.objects.link(hidden); hidden.hide_set(True)
+    full = shot()
+    ids = [o["id"] for o in full["objects"]]
+    assert len(ids) == len(set(ids)) == 54 and "Hidden" not in ids, sorted(ids)
+    assert len(full["meshes"]) == 3, "copies share one mesh"
+    (picture,) = full["images"].values()
+    assert picture["w"] == 512 and picture["srgb"]
+    assert next(o for o in full["objects"] if o["id"] == "Cutter")["wire"]
+
+    # Edit mode, a mesh over the triangle cap, and a reply over the byte budget.
+    bpy.context.view_layer.objects.active = cube; cube.select_set(True)
+    bpy.ops.object.mode_set(mode="EDIT"); assert shot()["objects"]; bpy.ops.object.mode_set(mode="OBJECT")
+    bpy.ops.mesh.primitive_grid_add(x_subdivisions=700, y_subdivisions=700)
+    known = set()
+    for _ in range(20):
+        part = shot(known); known |= set(part["meshes"]) | set(part["images"])
+        if not part["pending"]:
+            break
+    lv.BUDGET = 1 << 30
+    big = [m for m in shot()["meshes"].values() if m["simplified"]]
+    assert big and 0 < big[0]["tris"] < 400000 and not part["pending"]
+    lv.BUDGET = 0
+    part = shot(); assert part["pending"] and len(part["meshes"]) + len(part["images"]) == 1, "one at a time when over budget"
+    assert not os.listdir(folder), "snapshot files are cleaned up"
+    print("LIVE_VIEW_OK")
+except BaseException:
+    traceback.print_exc()
+'''
+
+
+def test_in_an_open_blender(tmp_path: Path) -> None:
+    exe = _blender()
+    script = tmp_path / "check.py"
+    script.write_text(_OPEN_BLENDER, encoding="utf-8")
+    run = subprocess.run(
+        [exe, "--background", "--factory-startup", "--python", str(script), "--", str(HERE / "live_view.py"), str(SCRIPT)],
+        capture_output=True, text=True, timeout=180,
+    )
+    assert "LIVE_VIEW_OK" in run.stdout, run.stdout[-3000:] + run.stderr[-3000:]
+
+
+# How agents write headless jobs: plain data calls, no operators until the save.
+_JOB = r'''
+import bpy, os, sys, time
+for ob in list(bpy.data.objects):
+    bpy.data.objects.remove(ob)
+for i in range(4):
+    me = bpy.data.meshes.new("M%d" % i)
+    me.from_pydata([(0, 0, i), (1, 0, i), (0, 1, i)], [], [(0, 1, 2)])
+    bpy.context.scene.collection.objects.link(bpy.data.objects.new("Part%d" % i, me))
+    if i < 3:
+        bpy.context.view_layer.update()
+        print("STEP", i, flush=True)
+        while not os.path.exists(os.path.join(sys.argv[-1], "go%d" % i)):
+            time.sleep(0.02)
+        time.sleep(0.75)
+# The last part never gets an update of its own: the run just ends.
+'''
+
+
+def test_a_headless_run_is_watched_while_it_builds(tmp_path: Path) -> None:
+    exe = _blender()
+    job = tmp_path / "car.py"
+    job.write_text(_JOB, encoding="utf-8")
+    local = tmp_path / "Local"
+    base = lv.feed_dir(local)
+    watcher = lv.place_script(SCRIPT, base)
+    run = subprocess.Popen(
+        [exe, "-b", "--factory-startup", "--python", watcher, "--python", str(job), "--", str(tmp_path)],
+        env={**os.environ, "LOCALAPPDATA": str(local)}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    try:
+        known: list[str] = []
+        since = ""
+        for i in range(3):
+            line = ""
+            while not line.startswith(f"STEP {i}"):
+                line = run.stdout.readline()
+                assert line or run.poll() is None, "Blender ended early"
+            out = lv.feed(base, known, since)
+            assert out["ok"] and out["running"] and out["script"] == "car.py", out
+            assert [o["id"] for o in out["objects"]] == [f"Part{n}" for n in range(i + 1)], "seen while it still builds"
+            assert len(out["meshes"]) == 1, "only the new part is sent"
+            known += out["meshes"]
+            since = out["rev"]
+            assert lv.feed(base, known, since)["same"]
+            (tmp_path / f"go{i}").touch()
+        out_text, _ = run.communicate(timeout=60)
+    finally:
+        run.kill()
+    last = lv.feed(base, known, since)
+    assert len(last["objects"]) == 4 and last["running"] is False, (last, out_text[-2000:])

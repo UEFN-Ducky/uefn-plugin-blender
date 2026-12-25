@@ -49,6 +49,18 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 - Renders / bakes may take minutes; wait for the response, never re-issue.
 - **Save before export (HARD).** Save the `.blend` with `bpy.ops.wm.save_as_mainfile(filepath=..., copy=True)` first, then export FBX/GLB in a separate call. Never write a new scene with `bpy.data.libraries.write` (Blender 5.2 crashes in it and the unsaved model is lost). If a call says Blender crashed, rebuild from the last saved `.blend`.
 
+## The person watches live
+
+While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.
+
+**Headless runs (HARD).** The view sees a Blender you start yourself (`blender -b`, in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
+
+```powershell
+blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python build.py
+```
+
+Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py"`. File missing there: call `blender_status` once, it puts the watcher into this chat's sandbox. In a long script call `bpy.context.view_layer.update()` after each finished part, so the person sees it appear instead of everything at the end.
+
 ## Core loop (every asset)
 
 1. `blender_get_scene_info` (or screenshot)

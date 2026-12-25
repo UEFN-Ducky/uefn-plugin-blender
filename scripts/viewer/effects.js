@@ -1,0 +1,208 @@
+/**
+ * The build magic: a part materialises along a glowing edge, its wireframe running ahead and
+ * sparks coming off; a reshaped part turns from its old shape into the new one behind the
+ * same edge; a moved part glides. Every effect ends on the plain shared mesh and materials.
+ */
+import * as THREE from "three";
+
+const BUILD_MS = 1200;
+const MOVE_MS = 650;
+const MAX_AT_ONCE = 250; // more parts than this simply appear: each effect costs draw calls
+const MAX_WIRE_TRIS = 60_000;
+
+const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
+const NEW = 0, OLD = 1, WIRE = 2;
+
+const HEAD = /* glsl */ `
+  varying vec3 vFx;
+  uniform vec3 fxAxis, fxGlow;
+  uniform float fxLow, fxSpan, fxEdge, fxCell;
+  float fxHash(vec3 p) { p = fract(p * 0.3183099 + 0.1); p *= 17.0; return fract(p.x * p.y * p.z * (p.x + p.y + p.z)); }
+  // How far the edge has passed this point: below 0 it is still to come.
+  float fxPassed() {
+    float grain = fxHash(floor(vFx / fxCell)) * 0.12;
+    return fxEdge - (dot(vFx, fxAxis) - fxLow) / fxSpan - grain;
+  }
+`;
+const CUT = {
+  [NEW]: "if (fxPassed() < 0.0) discard;",
+  [OLD]: "if (fxPassed() > 0.0) discard;",
+  [WIRE]: "if (fxPassed() > 0.0 || fxPassed() < -0.35) discard;",
+};
+const SHINE = {
+  [NEW]: "outgoingLight += fxGlow * 2.2 * exp(-max(fxPassed(), 0.0) * 22.0);",
+  [OLD]: "outgoingLight += fxGlow * 1.2 * exp(min(fxPassed(), 0.0) * 22.0);",
+  [WIRE]: "outgoingLight = fxGlow; diffuseColor.a *= 1.0 + fxPassed() / 0.35;",
+};
+
+export function createBuildEffects(scene, world, accent) {
+  const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  let running = [];
+
+  function sweeping(material, uniforms, mode) {
+    const m = material.clone();
+    m.onBeforeCompile = (s) => {
+      Object.assign(s.uniforms, uniforms);
+      s.vertexShader = s.vertexShader
+        .replace("#include <common>", "#include <common>\nvarying vec3 vFx;")
+        .replace("#include <project_vertex>", "#include <project_vertex>\nvFx = (modelMatrix * vec4(transformed, 1.0)).xyz;");
+      s.fragmentShader = s.fragmentShader
+        .replace("#include <common>", `#include <common>\n${HEAD}`)
+        .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>\n${CUT[mode]}`)
+        .replace("#include <opaque_fragment>", `${SHINE[mode]}\n#include <opaque_fragment>`);
+    };
+    m.customProgramCacheKey = () => `build-${mode}`;
+    return m;
+  }
+
+  function sparks(uniforms, size) {
+    return new THREE.ShaderMaterial({
+      uniforms: { ...uniforms, fxSize: { value: size } },
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending,
+      vertexShader: /* glsl */ `
+        ${HEAD}
+        uniform float fxSize;
+        varying float vLife;
+        void main() {
+          vFx = (modelMatrix * vec4(position, 1.0)).xyz;
+          float passed = fxPassed();
+          float pick = fxHash(vFx * 91.7);
+          vLife = pick > 0.72 && passed > 0.0 ? 1.0 - passed / 0.4 : 0.0; // a spark lives just behind the edge
+          vec3 fling = normalize(vec3(fxHash(vFx * 13.1) - 0.5, 0.6, fxHash(vFx * 37.3) - 0.5));
+          vec4 eye = viewMatrix * vec4(vFx + fling * max(passed, 0.0) * fxSize * 0.35, 1.0);
+          gl_Position = vLife > 0.0 ? projectionMatrix * eye : vec4(2.0, 2.0, 2.0, 1.0);
+          gl_PointSize = 1.0 + 3.0 * vLife;
+        }`,
+      fragmentShader: /* glsl */ `
+        uniform vec3 fxGlow;
+        varying float vLife;
+        void main() {
+          float r = length(gl_PointCoord - 0.5) * 2.0;
+          gl_FragColor = vec4(fxGlow * 1.6, (1.0 - r) * vLife);
+          if (r > 1.0) discard;
+        }`,
+    });
+  }
+
+  function extra(fx, object, node) {
+    object.matrixAutoUpdate = false;
+    object.matrix.copy(node.matrix);
+    world.add(object);
+    object.updateMatrixWorld(true);
+    fx.extras.push(object);
+  }
+
+  /** The edge runs up through the part, or along it when the part is flat. */
+  function edge(box) {
+    const d = box.getSize(new THREE.Vector3());
+    const longest = Math.max(d.x, d.y, d.z, 1e-6);
+    const axis = d.y > longest * 0.12 ? "y" : d.x >= d.z ? "x" : "z";
+    const glow = accent().clone();
+    return {
+      longest,
+      uniforms: {
+        fxAxis: { value: new THREE.Vector3(+(axis === "x"), +(axis === "y"), +(axis === "z")) },
+        fxGlow: { value: glow }, fxLow: { value: box.min[axis] }, fxSpan: { value: Math.max(d[axis], 1e-6) },
+        fxEdge: { value: -0.2 }, fxCell: { value: longest / 90 },
+      },
+    };
+  }
+
+  function build(node, { delay = 0, from = null } = {}) {
+    if (still || running.length >= MAX_AT_ONCE) return;
+    const { uniforms, longest } = edge(node.userData.box);
+    const fx = { node, uniforms, extras: [], clones: [], at: performance.now() + delay, ms: BUILD_MS };
+    const copy = (list, mode) => list.map((m) => {
+      const c = sweeping(m, uniforms, mode);
+      fx.clones.push(c);
+      return c;
+    });
+    node.material = copy(node.userData.dress, NEW);
+    if (from) extra(fx, new THREE.Mesh(from.geometry, copy(from.material, OLD)), node);
+    const tris = node.geometry.index.count / 3;
+    if (tris <= MAX_WIRE_TRIS) {
+      const wire = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.55, depthWrite: false });
+      extra(fx, new THREE.Mesh(node.geometry, copy([wire], WIRE)[0]), node);
+      wire.dispose();
+      const dust = sparks(uniforms, longest);
+      fx.clones.push(dust);
+      extra(fx, new THREE.Points(node.geometry, dust), node);
+    }
+    running.push(fx);
+  }
+
+  function move(node, before) {
+    if (still || running.length >= MAX_AT_ONCE) return;
+    const part = (m) => {
+      const p = new THREE.Vector3(), q = new THREE.Quaternion(), s = new THREE.Vector3();
+      m.decompose(p, q, s);
+      return { p, q, s };
+    };
+    running.push({ node, extras: [], clones: [], at: performance.now(), ms: MOVE_MS, a: part(before), b: part(node.matrix), end: node.matrix.clone() });
+    place(node, before);
+  }
+
+  /** A deleted part dissolves. */
+  function vanish(node) {
+    if (still || running.length >= MAX_AT_ONCE) return;
+    const { uniforms } = edge(node.userData.box);
+    const fx = { node: null, uniforms, extras: [], clones: [], at: performance.now(), ms: BUILD_MS * 0.6 };
+    fx.clones = node.userData.dress.map((m) => sweeping(m, uniforms, OLD));
+    extra(fx, new THREE.Mesh(node.geometry, [...fx.clones]), node);
+    running.push(fx);
+  }
+
+  function place(node, matrix) {
+    node.matrix.copy(matrix);
+    node.updateMatrixWorld(true);
+  }
+
+  function end(fx) {
+    if (fx.end) place(fx.node, fx.end);
+    if (fx.node) fx.node.material = fx.node.userData.dress;
+    for (const o of fx.extras) world.remove(o); // geometry is shared: viewer.js owns it
+    for (const m of fx.clones) m.dispose();
+  }
+
+  function finish(node) {
+    running = running.filter((fx) => {
+      if (fx.node !== node) return true;
+      end(fx);
+      return false;
+    });
+  }
+
+  /** One frame; true while anything still plays. */
+  function step(now) {
+    running = running.filter((fx) => {
+      const t = (now - fx.at) / fx.ms;
+      if (t >= 1) {
+        end(fx);
+        return false;
+      }
+      const k = ease(Math.max(t, 0));
+      if (fx.uniforms) fx.uniforms.fxEdge.value = -0.2 + k * 1.75;
+      else {
+        fx.node.matrix.compose(fx.a.p.clone().lerp(fx.b.p, k), fx.a.q.clone().slerp(fx.b.q, k), fx.a.s.clone().lerp(fx.b.s, k));
+        fx.node.updateMatrixWorld(true);
+      }
+      return true;
+    });
+    return running.length > 0;
+  }
+
+  return {
+    build, move, vanish, finish, step,
+    /** The materials a part wears once no effect plays on it. */
+    dress(node, list) {
+      node.userData.dress = list;
+      if (!running.some((fx) => fx.node === node && fx.uniforms)) node.material = list;
+    },
+    using: () => running.flatMap((fx) => fx.extras.map((o) => o.geometry)),
+    count: () => running.length,
+    dispose() {
+      running.forEach(end);
+      running = [];
+    },
+  };
+}

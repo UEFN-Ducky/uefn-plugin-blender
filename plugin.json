@@ -21,6 +21,9 @@
         "blender_get_python_api_docs"
       ]
     },
+    "shell.boot": [
+      { "entry": "ui/boot.js" }
+    ],
     "automations": {
     "templates": [
       {

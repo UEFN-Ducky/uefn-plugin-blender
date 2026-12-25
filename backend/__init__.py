@@ -13,11 +13,13 @@ import logging
 import os
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
-from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, needs_upgrade_warning
+from . import live_view
+from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, needs_upgrade_warning, plugin_root
 
 log = logging.getLogger("uefn.plugin.blender")
 PLUGIN_ID = "blender"
@@ -53,6 +55,81 @@ def _socket_live() -> tuple[bool, str]:
 def _execute(code: str, *, strict_json: bool = True) -> dict[str, Any]:
     host, port = _host_port()
     return execute(code, host=host, port=port, strict_json=strict_json)
+
+
+def _calling_chat() -> str:
+    try:
+        try:
+            from backend.plugin_api import _resolve_ask_user_conv_id
+        except ImportError:  # app older than backend.plugin_api
+            from backend.tools.panel.panel_ui import _resolve_ask_user_conv_id
+
+        return _resolve_ask_user_conv_id() or ""
+    except Exception:
+        return ""
+
+
+def _announce(phase: str, summary: str = "", *, chat: str | None = None, source: str = "open") -> None:
+    """Tell the app window which chat is using Blender (ui/boot.js shows the live view button).
+    ``start`` / ``done`` / ``error`` surround a call that changes the scene; ``look`` only reads.
+    ``source``: the ``open`` Blender, or a ``headless`` run."""
+    try:
+        try:
+            from backend.plugin_api import push_ui_event
+        except ImportError:  # app older than backend.plugin_api
+            from frontend.ui_web.agent_modes import push_ui_event
+
+        push_ui_event({
+            "type": "blender_activity",
+            "plugin_id": PLUGIN_ID,
+            "conv_id": _calling_chat() if chat is None else chat,
+            "phase": phase,
+            "source": source,
+            "summary": summary,
+            "at": int(time.time() * 1000),
+        })
+    except Exception:  # the view is a bonus; it never fails a tool
+        log.debug("blender activity push failed", exc_info=True)
+
+
+def _live_script() -> Path:
+    return plugin_root() / "assets" / "startup" / live_view.SCRIPT_NAME
+
+
+_seen_runs: dict[str, float] = {}
+
+
+def _find_headless_runs() -> None:
+    """Announces chats whose headless Blender wrote something new, and puts the watcher into
+    the sandboxes in use. Runs with the header's connection check: a few stat calls."""
+    feeds = {"": live_view.feed_dir()}
+    for chat, local in live_view.sandboxes(live_view.sandbox_roots()).items():
+        feeds[chat] = live_view.feed_dir(local)
+    script = _live_script()
+    for chat, base in feeds.items():
+        try:
+            live_view.place_script(script, base)
+            run = live_view.newest_run(base)
+        except OSError:
+            continue
+        if run and time.time() - run[1] < live_view.QUIET_S and run[1] > _seen_runs.get(chat, 0.0):
+            _seen_runs[chat] = run[1]
+            _announce("look", chat=chat, source="headless")
+    for chat in [c for c in _seen_runs if c not in feeds]:
+        del _seen_runs[chat]
+
+
+# %LOCALAPPDATA% differs inside a chat's sandbox: agents expand it in their own shell.
+_HEADLESS_HINT = (
+    "Running Blender yourself (blender -b, in a terminal or sandbox)? The person can only watch it live when you "
+    "load the watcher first: blender -b --python \"$env:LOCALAPPDATA\\UEFN-Ducky\\blender_live\\uefn_ducky_live.py\" "
+    "--python your_script.py (also with --factory-startup). In a long script call "
+    "bpy.context.view_layer.update() after each part so it shows up right then."
+    if os.name == "nt" else
+    "Running Blender yourself (blender -b)? The person can only watch it live when you load the watcher first: "
+    "blender -b --python \"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py\" "
+    "--python your_script.py. In a long script call bpy.context.view_layer.update() after each part."
+)
 
 
 def _dumps(obj: Any) -> str:
@@ -277,20 +354,44 @@ def register(api) -> None:
     if callable(connect):
         def _connection():
             online, detail = _socket_live()
+            try:
+                _find_headless_runs()
+            except Exception:
+                log.debug("looking for headless Blender runs failed", exc_info=True)
             return {"online": online, "detail": detail}
 
         connect(_connection, label="Blender MCP")
 
+    def _live_view(known: list[str] | None = None, since: str = "", source: str = "open", chat: str = "") -> dict[str, Any]:
+        if source == "headless":
+            local = live_view.sandboxes(live_view.sandbox_roots()).get(chat) if chat else None
+            if chat and local is None:
+                return {"ok": False, "error": "This chat's sandbox is gone"}
+            return live_view.feed(live_view.feed_dir(local), known, since)
+        host, port = _host_port()
+        return live_view.snapshot(
+            lambda code: execute(code, host=host, port=port, timeout=live_view.TIMEOUT_S)["result"],
+            _live_script(), api.local_dir("live_view"), known, since,
+        )
+
+    api.register_panel_rpc("live_view", _live_view)
+
     @api.tool(name="blender_status", intent=r"\bblender\b")
     def blender_status() -> str:
         """Ping the official Blender MCP add-on (Blender 5.1+) and report deploy paths."""
+        _announce("look")
         host, port = _host_port()
         warning = needs_upgrade_warning()
         payload: dict[str, Any] = {
             "host": host,
             "port": port,
             "requires_blender": f"{MIN_BLENDER}+",
+            "headless": _HEADLESS_HINT,
         }
+        try:
+            _find_headless_runs()  # puts the watcher into this chat's sandbox now
+        except Exception:
+            log.debug("placing the headless watcher failed", exc_info=True)
         try:
             heal = ensure_live()
             payload["heal"] = {
@@ -327,6 +428,7 @@ def register(api) -> None:
     @api.tool(name="blender_get_scene_info", intent=r"\bblender\b")
     def blender_get_scene_info() -> str:
         """Scene summary: every object (name, type, collection, location, dimensions, verts), collections, materials, mode, selection."""
+        _announce("look")
         try:
             return _dumps(_execute(_SCENE_INFO_CODE)["result"])
         except Exception as exc:
@@ -335,6 +437,7 @@ def register(api) -> None:
     @api.tool(name="blender_get_object_info", intent=r"\bblender\b")
     def blender_get_object_info(object_name: str) -> str:
         """One object in detail: transform, dimensions, collections, modifiers, materials, mesh counts, UV layers."""
+        _announce("look")
         try:
             code = _OBJECT_INFO_CODE.replace("NAME", json.dumps(object_name))
             return _dumps(_execute(code)["result"])
@@ -346,6 +449,7 @@ def register(api) -> None:
     # output check refuse every screenshot that worked (Oct 17 2026).
     def blender_get_viewport_screenshot(max_size: int = 1000) -> Any:
         """Capture the Blender 3D viewport. Returns a short JSON path payload plus the image — never base64."""
+        _announce("look")
         temp_path = os.path.join(tempfile.gettempdir(), f"blender_screenshot_{os.getpid()}.png")
         try:
             code = _SCREENSHOT_CODE.replace("PATH", json.dumps(temp_path)).replace("MAX_SIZE", str(int(max_size)))
@@ -397,18 +501,23 @@ def register(api) -> None:
         no sys.exit / quit. One named object per call (primitive, rename, material, or join) — never a whole
         asset in one script; the ledger records one revertable row per call.
         """
-        before = _scene_object_names()
+        _announce("start")
+        phase, summary = "error", ""
         try:
-            resp = _execute(code, strict_json=False)
-        except Exception as exc:
-            return f"Error executing code: {exc}"
-        after = _scene_object_names()
+            before = _scene_object_names()
+            try:
+                resp = _execute(code, strict_json=False)
+            except Exception as exc:
+                return f"Error executing code: {exc}"
+            sidecar = _sidecar_for_execute(before, _scene_object_names())
+            phase, summary = "done", str((sidecar or {}).get("summary") or "")
+        finally:
+            _announce(phase, summary)
         payload: dict[str, Any] = {"ok": True, "result": resp.get("result", {})}
         if resp.get("stdout"):
             payload["stdout"] = resp["stdout"]
         if resp.get("stderr"):
             payload["stderr"] = resp["stderr"]
-        sidecar = _sidecar_for_execute(before, after)
         if sidecar:
             payload["_ducky"] = sidecar
         return _dumps(payload)
