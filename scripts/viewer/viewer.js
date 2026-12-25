@@ -585,9 +585,15 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
 
   let past = null; // the moment of the time-lapse on screen, as a snapshot
   let worn = null; // the materials that are set up
+  let caughtUp = false; // what was built before the person opened the view is all here
 
-  /** Puts a snapshot on screen whose geometry is here. ``quiet``: at once, without building anything. */
+  /** Puts a snapshot on screen whose geometry is here. ``quiet``: at once, without building anything.
+   *  The view opens on the model as it is now: only what is made from then on builds itself. */
   function render(snap, quiet) {
+    if (!past && !caughtUp) {
+      quiet = true;
+      caughtUp = !snap.pending && !coming.size;
+    }
     if (worn !== snap.materials) for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
     worn = snap.materials;
     if (snap.view) settings = snap.view;
@@ -688,10 +694,10 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       past = { objects, materials: story, images: {}, meshes: {}, view: latest?.view };
       render(past, quiet);
     },
-    live() {
+    live(quiet) {
       past = null;
       if (!time.state().open) fetching = null;
-      if (latest) render(latest);
+      if (latest) render(latest, quiet);
     },
     onEmpty: () => replay(),
   });

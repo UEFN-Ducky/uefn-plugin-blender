@@ -1,6 +1,6 @@
 /**
- * The time-lapse: a line above the toolbar to play or drag through how the model came to be, from
- * its first part to now. Agents think for minutes between two parts, so the line runs on steps with
+ * The time-lapse: a line above the toolbar, always there, to play or drag through how the model came
+ * to be, from its first part to now. Its steps are read when it is first used. Agents think for minutes between two parts, so the line runs on steps with
  * short pauses, not on the clock; the label says when each step really was.
  */
 import { el, iconButton } from "./dom.js";
@@ -36,20 +36,22 @@ export function stepsOf(events, has) {
   return steps;
 }
 
-/** ``load()`` gives the steps, ``show(objects, quiet)`` puts the model at one moment, ``live()`` back to now. */
+/** ``load()`` gives the steps, ``show(objects, quiet)`` puts the model at one moment, ``live(quiet)`` back to now. */
 export function createTimeline(bottom, { load, show, live, onEmpty }) {
   let steps = [], at = 0, shown = -1, speed = 1, frame = 0, last = 0, stale = false, session = 0;
+  let open = false, loading = false; // open: the steps are here or on their way
   const panel = el("div", "dbl-float dbl-time");
-  panel.hidden = true;
   panel.setAttribute("role", "group");
   panel.setAttribute("aria-label", "Time-lapse");
-  const play = iconButton("dbl-play", "Play", PLAY, () => (frame ? pause() : start()));
+  const play = iconButton("dbl-play", "Play", PLAY, () => (frame ? pause() : open ? start() : begin()));
   const line = el("input");
   line.type = "range";
   line.min = 0;
   line.max = 1000;
+  line.value = 1000;
+  line.title = "Drag to see how it was built";
   line.setAttribute("aria-label", "Time-lapse");
-  const label = el("output");
+  const label = el("output", "", "Now");
   const pace = el("button", "dbl-pace", "1x");
   pace.type = "button";
   pace.title = "Time-lapse speed";
@@ -59,17 +61,22 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
     pace.textContent = `${speed}x`;
     pace.setAttribute("aria-label", `Time-lapse speed ${speed}x`);
   };
-  panel.append(el("style", "", CSS), play, line, label, pace, iconButton("dbl-endtime", "Close the time-lapse, back to now", '<path d="M18 6L6 18M6 6l12 12"/>', close));
+  const end = iconButton("dbl-endtime", "Back to now", '<path d="M18 6L6 18M6 6l12 12"/>', close);
+  end.hidden = true;
+  panel.append(el("style", "", CSS), play, line, label, pace, end);
   panel.addEventListener("keydown", (e) => {
     if (e.key !== "Escape") return e.stopPropagation();
+    if (!open) return; // Escape is the view's own
     e.stopPropagation();
     close();
   });
   bottom.prepend(panel);
   const total = () => (steps.length ? steps[steps.length - 1].t : 0);
 
-  line.oninput = () => {
+  line.oninput = async () => {
     pause();
+    if (loading) return; // where it is let go counts once the steps are here
+    if (!open && !(await fetchSteps())) return;
     at = (line.value / 1000) * total();
     put(true);
   };
@@ -97,10 +104,10 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
       if (s.gone) parts.delete(s.gone);
       else parts.set(s.o.id, s.o);
     }
-    const end = n === steps.length;
-    label.textContent = `${end ? "Now" : n ? when(steps[n - 1].at) : "Start"} · ${parts.size} ${parts.size === 1 ? "part" : "parts"}`;
+    const now = n === steps.length;
+    label.textContent = `${now ? "Now" : n ? when(steps[n - 1].at) : "Start"} · ${parts.size} ${parts.size === 1 ? "part" : "parts"}`;
     line.setAttribute("aria-valuetext", label.textContent);
-    if (end) live();
+    if (now) live(quiet);
     else show([...parts.values()], quiet);
   }
 
@@ -113,6 +120,7 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
   }
 
   async function start() {
+    if (loading) return;
     if (at >= total() - 1e-6) {
       if (stale && !(await fetchSteps())) return;
       at = 0;
@@ -132,23 +140,25 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
 
   async function fetchSteps() {
     const mine = ++session;
+    open = loading = true;
+    end.hidden = false;
     label.textContent = "Loading";
     const got = await load().catch(() => []);
-    if (mine !== session || panel.hidden) return false;
+    if (mine !== session) return false;
+    loading = false;
     steps = got;
     stale = false;
     shown = -1;
     if (steps.length > 1) return true;
     close();
-    onEmpty();
+    label.textContent = "Nothing recorded yet";
     return false;
   }
 
-  /** Opens and plays from the first part; pressed again, from the first part again. */
-  async function open() {
+  /** Plays from the first part; pressed again, from the first part again. */
+  async function begin() {
     pause();
-    panel.hidden = false;
-    if (!(await fetchSteps())) return;
+    if (!(await fetchSteps())) return onEmpty();
     at = total();
     start();
   }
@@ -156,18 +166,25 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
   function close() {
     pause();
     session += 1;
-    panel.hidden = true;
+    open = loading = false;
+    end.hidden = true;
     steps = [];
     at = 0;
     shown = -1;
-    live();
+    line.value = 1000;
+    label.textContent = "Now";
+    line.removeAttribute("aria-valuetext");
+    live(true);
   }
 
   return {
-    open, close,
+    open: begin, close,
     /** The model changed meanwhile: the next time it plays it starts with the new steps. */
-    changed() { stale = true; },
-    state: () => ({ open: !panel.hidden, playing: Boolean(frame), at, total: total(), steps: steps.length }),
+    changed() {
+      stale = true;
+      if (!open) label.textContent = "Now";
+    },
+    state: () => ({ open, playing: Boolean(frame), at, total: total(), steps: steps.length }),
     dispose() { cancelAnimationFrame(frame); session += 1; },
   };
 }

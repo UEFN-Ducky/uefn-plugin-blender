@@ -140,7 +140,7 @@ def test_the_button_shows_only_while_blender_is_used_and_sits_above_the_chat_box
 def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     _open(page, cube_snapshot())
     assert page.locator(".dbl-panel").is_visible() and page.locator(".dbl-pill").is_hidden()
-    assert page.evaluate("window.__started") == [1], "the first part builds itself"
+    assert page.evaluate("window.__started") == [0], "it opens on the model as it is now"
     page.wait_for_function("window.__view.stats().building === 0")
     page.wait_for_timeout(200)
     # The red cube is really on the canvas.
@@ -158,7 +158,7 @@ def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     page.wait_for_function("window.__view.stats().objects === 3")
     assert page.evaluate("window.__calls.at(-1)[1].known.includes('mesh:cube')")
     assert page.locator(".dbl-status").inner_text() == "Added Cube1"
-    assert page.evaluate("window.__started") == [1, 2], "only the new parts build"
+    assert page.evaluate("window.__started") == [0, 2], "only the new parts build"
     page.wait_for_function("window.__view.stats().building === 0")
 
 
@@ -171,7 +171,7 @@ def test_moved_reshaped_and_deleted_parts_play_and_settle(page) -> None:
     page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", after)
     page.evaluate("activity('done')")
     page.wait_for_function("window.__view.stats().objects === 2")
-    assert page.evaluate("window.__started") == [3, 3], "one reshapes, one glides, one dissolves"
+    assert page.evaluate("window.__started") == [0, 3], "one reshapes, one glides, one dissolves"
     page.wait_for_function("window.__view.stats().building === 0")
     assert sorted(page.evaluate("window.__view.known()")) == ["mesh:cube", "mesh:new"]
     assert page.evaluate("window.__view.replay(), window.__view.stats().building") == 2
@@ -320,6 +320,13 @@ def test_the_time_lapse_plays_and_scrubs_from_the_first_part_to_now(page) -> Non
         {"at": start + 5, "by": "c1", "set": [{**parts[0], "id": "scrap"}, parts[1]], "gone": []},
         {"at": start + 4000, "by": "c1", "set": [parts[0], parts[2], parts[3]], "gone": ["scrap"]}]})
     before = _camera(page)
+    # The line is there without pressing anything, and dragging it is enough to go back.
+    assert page.locator(".dbl-time input").is_visible() and page.locator(".dbl-time output").inner_text() == "Now"
+    assert page.locator(".dbl-endtime").is_hidden()
+    page.locator(".dbl-time input").evaluate("n => { n.value = 0; n.dispatchEvent(new Event('input')); }")
+    page.wait_for_function("window.__view.stats().objects === 0")
+    page.click(".dbl-endtime")
+    page.wait_for_function("window.__view.stats().objects === 4 && window.__view.stats().building === 0")
     page.click(".dbl-replay")
     page.wait_for_function("window.__view.stats().time.playing && window.__view.stats().objects < 4")
     page.wait_for_function("window.__view.stats().time.playing === false", timeout=15000)
@@ -344,12 +351,13 @@ def test_the_time_lapse_plays_and_scrubs_from_the_first_part_to_now(page) -> Non
     page.locator(".dbl-time").screenshot(path=os.environ["SHOT"].replace("team", "time")) if os.environ.get("SHOT") else None
     page.click(".dbl-endtime")
     page.wait_for_function("window.__view.stats().objects === 5")
-    assert page.locator(".dbl-time").is_hidden() and _camera(page) == before, "it never moves the person"
-    # Nothing recorded: the old replay.
+    assert page.locator(".dbl-time output").inner_text() == "Now" and _camera(page) == before, "it never moves the person"
+    # Nothing recorded: the line stays and says so, and the button plays the old replay.
     page.evaluate("window.__history = null")
     page.wait_for_function("window.__view.stats().building === 0")
     page.click(".dbl-replay")
     page.wait_for_function("window.__view.stats().building === 5")
+    assert page.locator(".dbl-time output").inner_text() == "Nothing recorded yet" and page.locator(".dbl-time").is_visible()
 
 
 def test_the_camera_never_moves_by_itself_and_a_marker_points_to_work_out_of_sight(page) -> None:
