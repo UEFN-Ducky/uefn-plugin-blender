@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
-from . import crew, live_view, studio
+from . import crew, history, live_view, studio
 from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, installed_blender_exe, needs_upgrade_warning, plugin_root
 
 log = logging.getLogger("uefn.plugin.blender")
@@ -150,6 +150,13 @@ def _find_headless_runs() -> None:
     for chat in [c for c in _seen_runs if c not in feeds]:
         del _seen_runs[chat]
 
+
+_FASTER_HINT = (
+    "Look-ups (real sizes, reference facts, bpy docs, what your own scripts and files hold): send quick-helpers with the "
+    "Agent tool when your start rules name them, up to three at once, one question each. They only read. Building: independent "
+    "parts as parallel headless runs, or one sub-agent per big part. The person sees all of them in the 3D view, helpers too. "
+    "Read skill_read_subskill('blender', 'live_view') before you split the work."
+)
 
 # %LOCALAPPDATA% differs inside a chat's sandbox: agents expand it in their own shell.
 _HEADLESS_HINT = (
@@ -412,10 +419,13 @@ def register(api) -> None:
 
     api.register_panel_rpc("live_view", _live_view)
     def _live_piece(key: str, at: int = 0, source: str = "open", chat: str = "") -> dict[str, Any]:
-        folders = [f["base"] / "blobs" for f in crew.feeds(_folder, chat)] if source == "headless" else [Path(_folder) / "big"]
+        folders = [f["base"] / "blobs" for f in crew.feeds(_folder, chat)] if source == "headless" else [
+            Path(_folder) / "big", Path(_folder) / live_view.OPEN_HISTORY / "blobs"]
         return live_view.piece(folders, key, at)
 
     api.register_panel_rpc("live_piece", _live_piece)
+    api.register_panel_rpc("live_history", lambda source="open", chat="": history.history(
+        crew.feeds(_folder, chat) if source == "headless" else [{"chat": "", "base": Path(_folder) / live_view.OPEN_HISTORY}]))
     api.register_panel_rpc("live_look", lambda view=None: live_view.look(
         plugin_root() / "assets" / "live_look.py", installed_blender_exe(), Path(_folder) / "look", view))
 
@@ -435,6 +445,12 @@ def register(api) -> None:
             for c, at in seen.items()]}
 
     api.register_panel_rpc("live_runs", _live_runs)
+
+    def _live_team(chat: str = "", running: list[str] | None = None) -> dict[str, Any]:
+        boxes = live_view.sandboxes(live_view.sandbox_roots())
+        return {"ok": True, "team": crew.team(_folder, chat, [str(c) for c in running or []][:500], boxes)}
+
+    api.register_panel_rpc("live_team", _live_team)
 
     def _built_last(chat: str) -> tuple[bool, float]:
         """Whether the chat last built headless (else in the open Blender), and when."""
@@ -542,6 +558,7 @@ def register(api) -> None:
             "headless_seen": seen,
             "item": item or "Not named: call again with item, so the view says what you build.",
             "same_item_agents": [studio.chat_title(c) or c for c in mates],
+            "faster": _FASTER_HINT,
         })
 
     @api.tool(name="blender_redeploy_addon", intent=r"\bblender\b")

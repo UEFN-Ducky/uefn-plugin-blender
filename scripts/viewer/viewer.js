@@ -11,6 +11,7 @@ import { createBuildEffects } from "./effects.js";
 import { createLook } from "./look.js";
 import { createNotes } from "./notes.js";
 import { graphMaterial, layerName } from "./shader.js";
+import { createTimeline, stepsOf } from "./timeline.js";
 
 const MOVE = {
   KeyW: [0, 0, -1], ArrowUp: [0, 0, -1], KeyS: [0, 0, 1], ArrowDown: [0, 0, 1],
@@ -33,10 +34,10 @@ const untouched = ({ objects: [o, more] }) =>
 /** ``chat()``: {id, name} of the chat notes go to at first. ``onSend(notes)`` delivers them.
  *  ``key``: views with the same key share their unsent notes. ``getLook(settings)``: the plugin's
  *  ``live_look``, Blender's light and screen colors. ``getPiece(key, at)``: its ``live_piece``, the
- *  next bytes of a mesh or picture too big for one reply. */
+ *  next bytes of a mesh or picture too big for one reply. ``getHistory()``: its ``live_history``. */
 let light = "studio"; // the pick stays for the next view
 
-function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } = {}) {
+function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory, key = "" } = {}) {
   const renderer = new THREE.WebGLRenderer({ powerPreference: "high-performance" });
   renderer.setClearColor(0x000000, 0);
   const canvas = renderer.domElement;
@@ -76,8 +77,9 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   let crewList = [];
   let crew = null;
   const effects = createBuildEffects(scene, world, (node) => crew?.color(node.userData.by) || accent, (m) => quickOf.get(m) || m);
+  let top = null; // of the model: where agents without a part wait
   crew = createCrew(host, camera, effects, {
-    onWork, onGo: goTo,
+    onWork, onGo: goTo, home: () => top,
     made: (id) => [...nodes.values()].filter((n) => n.userData.by === id).length,
   });
   let tool = "select";
@@ -85,7 +87,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   const bar = createBar(host, {
     onTool: (id) => { setTool(id); focus(); },
     onFit: () => { frameAll(); focus(); },
-    onReplay: () => { replay(); focus(); },
+    onReplay: () => time.open(),
     onSpeed: setSpeed,
     light,
     onLight: (name) => { light = name; askLook(); },
@@ -438,12 +440,14 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
       else {
         let at = 0;
         const cut = (length) => all.buffer.slice(at, at += length);
-        const mesh = { ...about, pos: cut(about.verts * 12), nor: cut(about.verts * 8), idx: cut(about.tris * 12) };
-        about.layers.forEach((l, i) => { mesh[`layer${i}`] = cut(about.verts * l.width * (l.half ? 2 : 4)); });
+        const mesh = { ...about, pos: cut(about.verts * 12), nor: cut(about.verts * (about.layers ? 8 : 4)), idx: cut(about.tris * 12) };
+        if (!about.layers && about.uv) mesh.uvs = cut(about.verts * 8);
+        about.layers?.forEach((l, i) => { mesh[`layer${i}`] = cut(about.verts * l.width * (l.half ? 2 : 4)); });
         geometries.set(key, geometry(mesh));
       }
       coming.delete(key);
-      if (latest) apply(latest);
+      worn = null; // a material may have waited for this picture
+      if (past || latest) render(past || latest);
     } catch {
       coming.delete(key); // gone meanwhile: the scene has moved on, and its next change brings the new one
     }
@@ -456,7 +460,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buffer(mesh.pos)), 3));
     const nor = buffer(mesh.nor); // a run from before the plugin's update has coarser ones
     g.setAttribute("normal", new THREE.BufferAttribute(mesh.layers ? new Int16Array(nor) : new Int8Array(nor), 4, true));
-    if (mesh.uvs) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(bytes(mesh.uvs).buffer), 2));
+    if (mesh.uvs) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(buffer(mesh.uvs)), 2));
     (mesh.layers || []).forEach(({ names, width, half }, i) => {
       const raw = buffer(mesh[`layer${i}`]);
       const data = half ? new THREE.Float16BufferAttribute(new Uint16Array(raw), width) : new THREE.BufferAttribute(new Float32Array(raw), width);
@@ -572,11 +576,20 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   /** Shows one snapshot, and builds what is new or changed in front of the person. */
   function apply(snap) {
     if (untouched(snap)) snap = { ...snap, objects: [] };
+    time.changed();
     for (const [key, img] of Object.entries(snap.images)) if (img.later) fetchBig(key, img); else textures.set(key, texture(img));
     for (const [key, mesh] of Object.entries(snap.meshes)) if (mesh.later) fetchBig(key, mesh); else geometries.set(key, geometry(mesh));
     latest = { ...snap, images: {}, meshes: {} };
-    for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
+    if (!past) render(latest); // the time-lapse goes on; its end shows this
+  }
 
+  let past = null; // the moment of the time-lapse on screen, as a snapshot
+  let worn = null; // the materials that are set up
+
+  /** Puts a snapshot on screen whose geometry is here. ``quiet``: at once, without building anything. */
+  function render(snap, quiet) {
+    if (worn !== snap.materials) for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
+    worn = snap.materials;
     if (snap.view) settings = snap.view;
     askLook();
     const first = nodes.size === 0;
@@ -605,7 +618,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
       dress(node);
       const moved = node.userData.stamp !== stamp;
       if (moved || reshaped) {
-        node.userData.by = o.by ?? crew.owner(o.id, crewList);
+        node.userData.by = crew.idOf(o.by) ?? crew.owner(o.id, crewList);
         crew.worked(node.userData.by, node);
         if (moved) effects.finish(node);
         node.userData.stamp = stamp;
@@ -614,23 +627,25 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
         node.updateMatrixWorld(true);
         node.userData.box = g.boundingBox.clone().applyMatrix4(node.matrixWorld);
         if (!old) added.push(node);
+        else if (quiet) continue;
         else if (reshaped) effects.build(node, { from: old });
         else effects.move(node, old.matrix);
       }
     }
     if (first) added.sort((a, b) => a.userData.box.min.y - b.userData.box.min.y); // from the ground up
-    assemble(added);
+    if (!quiet) assemble(added);
     for (const [id, node] of nodes) {
       if (live.has(id)) continue;
       effects.finish(node);
       crew.forget(node);
-      effects.vanish(node);
+      if (!quiet) effects.vanish(node);
       world.remove(node);
       nodes.delete(id);
     }
-    sweep(snap);
+    if (!past && !time.state().open) sweep(snap); // the time-lapse may start again
 
     const { all, model, backdrop } = subject();
+    top = model.isEmpty() ? null : model.getCenter(new THREE.Vector3()).setY(model.max.y);
     // A studio floor must not hide parts laid out under or behind it.
     for (const node of backdrop) {
       node.userData.wears.back = true;
@@ -649,6 +664,39 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     compile();
     wake();
   }
+
+  // --------------------------------------------------------------- time-lapse
+  const time = createTimeline(bar.bottom, {
+    async load() {
+      const got = getHistory && latest ? await getHistory() : null;
+      if (!got?.ok || !got.events) return [];
+      const now = new Set(latest.objects.map((o) => o.id));
+      const steps = stepsOf(got.events, (id) => now.has(id));
+      story = got.materials;
+      const wanted = new Set(steps.flatMap((s) => (s.o ? [s.o.mesh, ...s.o.materials.flatMap((n) => story[n]?.images || [])] : [])));
+      const missing = [...wanted].filter((k) => got.blobs[k] && !geometries.has(k) && !textures.has(k));
+      // Old shapes come next to the playing, the first ones first, a few at a time.
+      const mine = missing.length ? (fetching = {}) : fetching;
+      const next = async () => {
+        for (let k = missing.shift(); k && !disposed && mine === fetching; k = missing.shift()) await fetchBig(k, got.blobs[k]);
+      };
+      const all = Promise.all([next(), next(), next(), next()]);
+      await Promise.race([all, new Promise((done) => setTimeout(done, 4000))]);
+      return steps;
+    },
+    show(objects, quiet) {
+      past = { objects, materials: story, images: {}, meshes: {}, view: latest?.view };
+      render(past, quiet);
+    },
+    live() {
+      past = null;
+      if (!time.state().open) fetching = null;
+      if (latest) render(latest);
+    },
+    onEmpty: () => replay(),
+  });
+  let story = {}; // the materials of the time-lapse
+  let fetching = null; // the load that may still fetch
 
   /** Parts appear one after another; many parts share the same few seconds. */
   function assemble(parts) {
@@ -708,6 +756,12 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     wake();
   }
 
+  /** Everyone on this build, from the app: {team, helpers} as crew.js takes them. */
+  function setTeam(now) {
+    crew.setTeam(now);
+    wake();
+  }
+
   function dispose() {
     disposed = true;
     drag = null;
@@ -716,6 +770,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     clearTimeout(again);
     cancelAnimationFrame(frame);
     resizer.disconnect();
+    time.dispose();
     effects.dispose();
     notes.dispose();
     bar.dispose();
@@ -735,7 +790,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   setTool(tool);
   warm();
   return {
-    apply, setAgents, setColors, dispose, replay, showPart,
+    apply, setAgents, setTeam, setColors, dispose, replay, showPart,
     frameAll,
     setLook,
     /** Puts the camera at a place, looking at another (for checks against Blender's own pictures). */
@@ -750,7 +805,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus,
     known: () => [...geometries.keys(), ...textures.keys(), ...coming.keys()],
-    stats: () => ({ objects: nodes.size, coming: coming.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), exact: [...materials.values()].filter((r) => r.ready).length, camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
+    stats: () => ({ objects: nodes.size, coming: coming.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), time: time.state(), exact: [...materials.values()].filter((r) => r.ready).length, camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
   };
 }
 

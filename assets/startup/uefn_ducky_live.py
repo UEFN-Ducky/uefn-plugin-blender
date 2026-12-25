@@ -428,9 +428,9 @@ def _pack(about: dict, raw: list) -> bytes:
 # ---------------------------------------------------------------- the open Blender
 
 
-def snapshot_to_file(path, known, since, budget, max_objects=MAX_OBJECTS, max_tris=MAX_TRIS) -> dict:
+def snapshot_to_file(path, known, since, budget, max_objects=MAX_OBJECTS, max_tris=MAX_TRIS, history="") -> dict:
     """Writes what the view lacks to ``path``. A file, because the add-on answers on a
-    non-blocking socket that cuts big replies off."""
+    non-blocking socket that cuts big replies off. ``history``: the folder that keeps it for the time-lapse."""
     started, view = time.perf_counter(), _view()
     dg = bpy.context.evaluated_depsgraph_get()
     rev = "%s:%d" % (view.run, view.rev)
@@ -446,7 +446,61 @@ def snapshot_to_file(path, known, since, budget, max_objects=MAX_OBJECTS, max_tr
     head = {**shot.head(), "rev": rev, "blobs": blobs, "ms": round((time.perf_counter() - started) * 1000)}
     with open(path, "wb") as fh:
         fh.write(_pack(head, body))
+    if history:
+        try:
+            _keep(Path(history), shot)
+        except OSError as exc:  # a full disk never costs the person the live view
+            print("[uefn-ducky] time-lapse:", exc)
     return {"same": False, "rev": rev}
+
+
+def _keep(base: Path, shot) -> None:
+    view = _view()
+    log = getattr(view, "log", None)
+    if log is None:
+        for folder in (base / "blobs", base / "runs"):
+            folder.mkdir(parents=True, exist_ok=True)
+        _tidy(base)
+        log = view.log = _Log(base / "runs" / (view.run + ".log"))
+    for key, (about, raw) in shot.blobs.items():
+        (base / "blobs" / blob_name(key)).write_bytes(_pack(about, raw))
+    log.add(shot)
+
+
+# ------------------------------------------------------------------ the time-lapse
+
+KEEP_S = 3 * 24 * 3600
+KEEP_BYTES = 3 * 1024 * 1024 * 1024
+
+
+def _tidy(base: Path) -> None:
+    files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for d in (base / "blobs", base / "runs") for p in d.iterdir()), reverse=True)
+    total = 0
+    for at, size, path in files:
+        total += size
+        if time.time() - at > KEEP_S or total > KEEP_BYTES:
+            path.unlink(missing_ok=True)
+
+
+class _Log:
+    """One line per look that changed something: what is new or different since the last one, and what
+    is gone. backend/history.py makes the time-lapse of it."""
+
+    def __init__(self, path: Path) -> None:
+        self.path, self.objects, self.materials = path, {}, {}
+
+    def add(self, shot) -> None:
+        objects = {o["id"]: o for o in shot.objects}
+        line = {
+            "set": [o for i, o in objects.items() if self.objects.get(i) != o],
+            "gone": [i for i in self.objects if i not in objects],
+            "materials": {n: m for n, m in shot.materials.items() if self.materials.get(n) != m},
+        }
+        if not any(line.values()):
+            return
+        with open(self.path, "a", encoding="utf-8") as fh:
+            fh.write(json.dumps({"at": time.time(), **line}) + "\n")
+        self.objects, self.materials = objects, dict(shot.materials)
 
 
 # ----------------------------------------------------------------- a headless run
@@ -479,9 +533,6 @@ class _OnDisk:
 
 
 class _Feed:
-    KEEP_S = 24 * 3600
-    KEEP_BYTES = 3 * 1024 * 1024 * 1024
-
     def __init__(self) -> None:
         self.base = feed_dir()
         self.blobs, self.runs = self.base / "blobs", self.base / "runs"
@@ -493,15 +544,8 @@ class _Feed:
         scripts = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--python", "-P")]
         self.script = os.path.basename(scripts[-1]) if scripts else ""
         self.agent = os.environ.get("DUCKY_AGENT", "").strip()[:60]  # the name on the cursor
-        self._tidy()
-
-    def _tidy(self) -> None:
-        files = sorted(((p.stat().st_mtime, p.stat().st_size, p) for d in (self.blobs, self.runs) for p in d.iterdir()), reverse=True)
-        total = 0
-        for at, size, path in files:
-            total += size
-            if time.time() - at > self.KEEP_S or total > self.KEEP_BYTES:
-                path.unlink(missing_ok=True)
+        self.log = _Log(self.runs / (_view().run + ".log"))
+        _tidy(self.base)
 
     def look(self, dg, *, force=False, done=False) -> None:
         """Writes the scene, at most a small share of the run's own time."""
@@ -519,6 +563,7 @@ class _Feed:
                     self._write(self.blobs / blob_name(key), _pack(about, raw))
                     self.known.seen.add(key)
                 self.head, self.owed = shot.head(), False
+                self.log.add(shot)
             self.rev += 1
             head = {**self.head, "rev": self.rev, "script": self.script, "agent": self.agent, "done": done, "at": time.time()}
             self._write(self.runs / (_view().run + ".json"), json.dumps(head).encode())

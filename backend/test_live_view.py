@@ -126,9 +126,9 @@ def test_keys_from_the_window_cannot_break_out_of_the_code() -> None:
     code = lv.snapshot_code(SCRIPT, "C:\\a b\\x.snap", known, since)
     call = next(ln for ln in code.splitlines() if ln.startswith("result"))
     seen: list = []
-    live = type("Live", (), {"snapshot_to_file": staticmethod(lambda *a: seen.extend(a))})
+    live = type("Live", (), {"snapshot_to_file": staticmethod(lambda *a, history: seen.extend([*a, history]))})
     exec(call, {"json": json, "live": live})
-    assert seen == ["C:\\a b\\x.snap", known, since, lv.BUDGET]
+    assert seen == ["C:\\a b\\x.snap", known, since, lv.BUDGET, str(Path("C:\\a b\\x.snap").parent / "open")]
 
 
 def _sandbox(root: Path, chat: str, age: float = 0.0) -> Path:
@@ -193,6 +193,11 @@ def test_agents_on_one_item_become_one_scene(tmp_path: Path) -> None:
     assert sorted(o["id"] for o in out["objects"]) == ["Cube", "Cube (2)"]
     paints = [out["materials"][o["materials"][0]]["color"][0] for o in sorted(out["objects"], key=lambda o: o["by"])]
     assert paints == [0.1, 0.9]
+    # A teammate's run that opened no file yet holds Blender's own cube, right through the model.
+    path = tmp_path / "b" / "runs" / f"{start(20)}.json"
+    cube = {**head["objects"][0], "materials": ["Material"], "matrix": [float(n % 5 == 0) for n in range(16)]}
+    path.write_text(json.dumps({**head, "objects": [cube], "materials": {"Material": {"color": [1, 1, 1]}}}))
+    assert [(o["id"], o["by"]) for o in lv.together(crew)["objects"]] == [("Cube", "a#0")]
 
 
 def test_one_agents_parallel_runs_show_together_and_old_ones_do_not(tmp_path: Path) -> None:
@@ -443,7 +448,12 @@ try:
     assert big and 0 < big[0]["tris"] < 700 * 700 * 1.2 and not part["pending"]
     lv.BUDGET = 0
     part = shot(); assert part["pending"] and len(part["meshes"]) + len(part["images"]) == 1, "one at a time when over budget"
-    assert os.listdir(folder) == ["big"], "snapshot files are cleaned up; the big mesh waits to be fetched"
+    assert sorted(os.listdir(folder)) == ["big", "open"], "snapshot files are cleaned up; the big mesh waits to be fetched"
+    import json
+    (log,) = Path(folder, "open", "runs").iterdir()
+    steps = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [o["id"] for o in steps[0]["set"]] == ["Cube"] and steps[1]["set"][0]["matrix"][12] == 9 and not steps[1]["materials"]
+    assert Path(folder, "open", "blobs", lv._blob_name(steps[0]["set"][0]["mesh"])).is_file(), "kept for the time-lapse"
     print("LIVE_VIEW_OK")
 except BaseException:
     traceback.print_exc()
@@ -512,3 +522,8 @@ def test_a_headless_run_is_watched_while_it_builds(tmp_path: Path) -> None:
         run.kill()
     last = lv.feed(base, known, since)
     assert len(last["objects"]) == 4 and last["running"] is False, (last, out_text[-2000:])
+    # Every step is kept with its time, for the time-lapse.
+    (log,) = (base / "runs").glob("*.log")
+    steps = [json.loads(line) for line in log.read_text(encoding="utf-8").splitlines()]
+    assert [o["id"] for s in steps for o in s["set"]] == [f"Part{n}" for n in range(4)]
+    assert steps[0]["at"] < steps[-1]["at"] and not any(s["gone"] for s in steps)

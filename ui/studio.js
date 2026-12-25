@@ -7,7 +7,7 @@
 
   var OPEN = "open"; // the pick for the open Blender; a headless run is picked as "run:<chat>"
   var $ = function (id) { return document.getElementById(id); };
-  var CHANNEL = "uefn-plugin-ui", NOTES = "uefn-ducky-blender-notes";
+  var CHANNEL = "uefn-plugin-ui", NOTES = "uefn-ducky-blender-notes", TEAM = "uefn-ducky-blender-team";
   var waiting = {}, asked = 0;
   var state = { online: false, runs: [], files: [] };
   var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
@@ -149,11 +149,27 @@
       var last = live || state.runs[0]; // newest first
       if (!pick || (!chosen && live)) choose(last && (live || !state.online || Date.now() - last.at < 3600e3) ? "run:" + last.chat : OPEN, false);
       if (view && pick === OPEN) view.setAgents(state.agents || []);
+      askTeam();
       paint();
     }, function (err) {
       if (!pick) draw("builds", '<div class="dk-error">' + esc(err.message) + "</div>");
     });
   }
+
+  /** Who works on the picked build. The app's own window knows who runs (ui/boot.js answers). */
+  function askTeam() {
+    if (view && pick.indexOf("run:") === 0 && pick.length > 4) parent.postMessage({ channel: TEAM, id: pick, ask: true }, "*");
+  }
+  window.addEventListener("message", function (ev) {
+    var d = ev.data;
+    if (ev.source !== parent || !d || d.channel !== TEAM || !d.now || d.id !== pick) return;
+    var mine = view;
+    rpc("live_team", { chat: pick.slice(4), running: d.now.running }).then(function (out) {
+      if (!view || view !== mine) return;
+      var team = out.team || [];
+      view.setTeam({ team: team, helpers: d.now.helpers.filter(function (h) { return team.some(function (t) { return t.id === h.chat; }); }) });
+    }).catch(function () { /* the next look has it */ });
+  });
 
   // ------------------------------------------------------------------ 3D view
   function color(name) {
@@ -185,6 +201,7 @@
         getPiece: function (key, at) {
           return rpc("live_piece", { key: key, at: at, source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) });
         },
+        getHistory: function () { return rpc("live_history", { source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) }); },
         getLook: function (want) { return rpc("live_look", { view: want }); },
         chat: function () { var r = run(); return r && r.chat ? { id: r.chat, name: r.title } : null; },
         onWork: function (list) { working = list; paint(); },

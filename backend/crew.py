@@ -89,6 +89,21 @@ def watchers(folder: str, chat: str, boxes: Iterable[str] = ()) -> list[str]:
     return list(dict.fromkeys(out))
 
 
+def team(folder: str, chat: str, running: Iterable[str], boxes: Iterable[str] = ()) -> list[dict[str, Any]]:
+    """Everyone on what ``chat`` builds, also who has built nothing yet. ``running``: the chats at work
+    in the app now; ``boxes``: those with a sandbox used lately. A mate in neither left long ago."""
+    if not chat:
+        return []
+    on, lately = set(running), set(boxes)
+    seen = [c for c in mates(folder, chat, [*on, *lately]) if c == chat or c in on or c in lately]
+    lead = lead_of(chat)
+    while lead:
+        seen.append(lead["id"])
+        lead = lead["lead"]
+    return [{"id": c, "name": studio.chat_title(c) or "Agent", "active": c in on, "lead": lead_of(c)}
+            for c in dict.fromkeys(seen) if not studio.chat_meta(c)["is_group"]]
+
+
 def feeds(folder: str, chat: str) -> list[dict[str, Any]]:
     """Where the headless runs of ``chat`` and its mates are, as ``live_view.together`` takes them."""
     if not chat:

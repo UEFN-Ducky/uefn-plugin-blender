@@ -2,12 +2,17 @@
  * The agents at work. Each has a named cursor on the part it is making, which follows the build
  * edge up the part and rests on it until the agent goes on. A part out of sight gets a marker at the border pointing to it, as in a game:
  * the camera itself only ever moves when the person moves it or presses Go. A list shows who
- * works on what, sub-agents under the agent that leads them.
+ * works on what, sub-agents and quick helpers under the agent they work for. Who works but has no
+ * part yet has its cursor next to the one it works for.
  * All of it is HTML over the canvas, so a name is sharp at any distance.
  */
 import * as THREE from "three";
 import { el } from "./dom.js";
 
+const DOING = [[/^web_/, "Searching the web"], [/^skill_/, "Reading the skills"], [/^project_memory/, "Reading the notes"], [/_git$/, "Checking git"], [/./, "Reading files"]];
+const ENDED = { done: "Done", partial: "Answered with what it had", stopped: "Stopped", failed: "Failed" };
+const chatOf = (id) => id.split("#")[0]; // several runs of one chat are "chat#0", "chat#1"
+const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const TOOLBAR = 50; // markers stay above the toolbar
 const ARROW = "M2 2l6.5 17 2.6-7 7-2.6z";
 const CSS = `
@@ -17,6 +22,8 @@ const CSS = `
 .dbl-crew [hidden]{display:none!important}
 .dbl-cursor,.dbl-marker{position:absolute;left:0;top:0;will-change:transform}
 .dbl-cursor span{position:absolute;left:16px;top:16px;max-width:180px;padding:2px 8px;border-radius:999px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}
+.dbl-cursor.is-helper svg{width:16px;height:16px}
+.dbl-cursor.is-helper span{left:12px;top:11px;padding:1px 7px;font-size:11px;font-weight:500}
 .dbl-crew .dbl-marker{display:flex;align-items:center;gap:6px;max-width:220px;height:26px;padding:0 10px 0 8px;border:0;border-radius:999px;pointer-events:auto;font-weight:600;white-space:nowrap}
 .dbl-marker svg{flex:none}
 .dbl-marker span{overflow:hidden;text-overflow:ellipsis}
@@ -33,9 +40,13 @@ const CSS = `
 .dbl-crew .dbl-go{flex:none;padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:none}
 .dbl-crew .dbl-go:hover{background:var(--bg-hover,var(--border))}`;
 
-export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
+export function createCrew(host, camera, effects, { onWork, onGo, made, home } = {}) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   const agents = new Map(); // id -> {name, lead, running, color, node, ...}
+  let runs = [], find = () => null; // who builds, from the scene itself
+  let team = [], helpers = []; // who else works on it, from the app
+  let waiting = []; // those of them without a part
+  let born = 0;
   let palette = [new THREE.Color(0xffffff)];
   let told = "";
   let listed = "";
@@ -64,7 +75,8 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
   host.appendChild(layer);
 
   function paint(a) {
-    a.color = palette[a.index % palette.length];
+    const like = (a.helper && agents.get(a.lead)) || a; // a helper has its agent's color
+    a.color = palette[like.index % palette.length];
     a.css = `#${a.color.getHexString()}`;
     const { r, g, b } = a.color.clone().convertLinearToSRGB();
     const ink = 0.299 * r + 0.587 * g + 0.114 * b > 0.55 ? "#111" : "#fff";
@@ -75,7 +87,9 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     }
   }
 
-  function make(id) {
+  /** ``ids``: everyone there now. An agent's first run takes the place and color it waited with. */
+  function make(id, ids) {
+    const before = [...agents.values()].find((o) => !ids.has(o.id) && chatOf(o.id) === chatOf(id));
     const cursor = el("div", "dbl-cursor");
     cursor.setAttribute("aria-hidden", "true"); // the list says the same
     cursor.hidden = true;
@@ -89,7 +103,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     mark.onclick = () => onGo?.(id);
     layer.append(cursor, mark, panel); // the list stays on top
     const a = {
-      id, cursor, tag, mark, arrow: cursor.querySelector("path"), index: agents.size, name: "", lead: "", running: false,
+      id, cursor, tag, mark, arrow: cursor.querySelector("path"), index: before ? before.index : born++, name: "", lead: "", running: false, active: false, helper: null, x: 0, y: 0,
       node: null, on: null, part: "", spot: new THREE.Vector3(), at: null, next: 0, listed: true, replaced: false,
     };
     agents.set(id, a);
@@ -99,67 +113,106 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
 
   /** Who works now: [{id, name, running, parts, lead: {id, name, lead}}]. ``find`` turns a part's
    *  name into its mesh. A lead that builds nothing itself still gets its row in the list. */
-  function set(rows, find) {
-    const live = new Set();
+  function set(rows, finder) {
+    runs = rows;
+    find = finder;
+    sync();
+  }
+
+  /** The whole team, also who has built nothing yet: ``team`` [{id, name, active, lead}] by chat, and
+   *  their quick ``helpers`` [{id, chat, task, state, now}], which look things up and build nothing. */
+  function setTeam(now) {
+    team = now.team || [];
+    helpers = now.helpers || [];
+    sync();
+  }
+
+  function sync() {
+    const rows = [...runs], known = new Set(runs.map((r) => r.id));
+    for (const r of runs) for (let lead = r.lead; lead; lead = lead.lead) known.add(lead.id);
+    const rowOf = (chat) => (known.has(chat) ? chat : [...known].find((id) => chatOf(id) === chat) || chat);
+    const led = (lead) => lead && { ...lead, id: rowOf(lead.id), lead: led(lead.lead) };
+    for (const t of team) {
+      if (rowOf(t.id) !== t.id || known.has(t.id)) continue;
+      rows.push({ id: t.id, name: t.name, running: false, lead: t.lead });
+      known.add(t.id);
+    }
+    for (const r of rows.slice(runs.length)) r.lead = led(r.lead);
+    for (const h of helpers) rows.push({ id: `helper:${h.id}`, name: h.task || "Looking something up", helper: h, lead: { id: rowOf(h.chat) } });
+    const active = new Set(team.filter((t) => t.active).map((t) => rowOf(t.id)));
+    const live = new Set(), ids = new Set([...known, ...rows.map((r) => r.id)]);
     for (const row of rows) {
       live.add(row.id);
-      const a = agents.get(row.id) || make(row.id);
+      const a = agents.get(row.id) || make(row.id, ids);
       a.name = row.name || "Agent";
       a.running = Boolean(row.running);
+      a.helper = row.helper || null;
+      a.cursor.classList.toggle("is-helper", Boolean(a.helper));
       a.lead = row.lead?.id || "";
       const node = (row.parts || []).map(find).filter(Boolean).pop();
       if (node) a.node = node;
     }
     for (const row of rows) {
       for (let lead = row.lead; lead; lead = lead.lead) {
-        if (live.has(lead.id)) continue;
+        if (live.has(lead.id) || row.helper) continue;
         live.add(lead.id);
-        const a = agents.get(lead.id) || make(lead.id);
+        const a = agents.get(lead.id) || make(lead.id, ids);
         a.name = lead.name || "Lead";
         a.running = false;
         a.lead = lead.lead?.id || "";
       }
     }
-    const chats = new Set([...live].map((id) => id.split("#")[0]));
+    const chats = new Set([...live].map(chatOf));
     for (const a of agents.values()) {
       a.listed = live.has(a.id);
-      a.replaced = !a.listed && chats.has(a.id.split("#")[0]); // another run of the same chat took over
-      if (!a.listed) a.running = false;
+      a.replaced = !a.listed && chats.has(chatOf(a.id)); // another run of the same chat took over
+      a.active = a.helper ? a.helper.state === "working" : active.has(a.id);
+      if (!a.listed) a.running = a.active = false;
       a.tag.textContent = a.name;
+      if (a.helper) paint(a);
+      if (a.listed || made?.(a.id) || (a.at && !a.replaced)) continue;
+      a.cursor.remove();
+      a.mark.remove();
+      agents.delete(a.id);
     }
+    waiting = tree().map(([a]) => a).filter((a) => a.active);
     drawList();
   }
 
   /** Leads first, each with the agents that work for it right below. */
   function tree() {
-    const out = [], done = new Set();
+    const out = [], done = new Set(), all = [...agents.values()].sort((a, b) => a.index - b.index);
     const add = (a, depth) => {
       if (done.has(a.id)) return;
       done.add(a.id);
       out.push([a, depth]);
-      for (const b of agents.values()) if (b.lead === a.id) add(b, depth + 1);
+      for (const b of all) if (b.lead === a.id) add(b, depth + 1);
     };
-    const leads = new Set([...agents.values()].map((a) => a.lead));
-    const top = [...agents.values()].filter((a) => !agents.has(a.lead));
+    const leads = new Set(all.map((a) => a.lead));
+    const top = all.filter((a) => !agents.has(a.lead));
     for (const a of [...top.filter((t) => leads.has(t.id)), ...top.filter((t) => !leads.has(t.id))]) add(a, 0);
-    for (const a of agents.values()) add(a, 0); // two that name each other as lead
+    for (const a of all) add(a, 0); // two that name each other as lead
     return out;
   }
 
   function drawList() {
     const rows = tree().map(([a, depth]) => {
       const parts = made?.(a.id) || 0;
-      const team = [...agents.values()].filter((b) => b.lead === a.id).length;
-      const text = a.running ? (a.node ? `Working on ${a.node.userData.id}` : "Starting")
-        : parts ? `Made ${parts} ${parts === 1 ? "part" : "parts"}` : team ? `Leads ${team} ${team === 1 ? "agent" : "agents"}` : "Waiting";
-      return { id: a.id, name: a.name, css: a.css, depth: Math.min(depth, 3), text, running: a.running, go: Boolean(a.node) };
+      const leads = [...agents.values()].filter((b) => b.lead === a.id && !b.helper).length;
+      const has = parts ? `made ${count(parts, "part")}` : leads ? `leads ${count(leads, "agent")}` : "";
+      const tool = a.helper?.now?.tool;
+      const text = a.helper ? `Quick helper · ${a.active ? (tool ? DOING.find(([is]) => is.test(tool))[1] : "Getting started") : ENDED[a.helper.state] || "Done"}`
+        : a.running ? (a.node ? `Working on ${a.node.userData.id}` : "Starting")
+          : a.active ? (has ? `Working · ${has}` : "Getting started")
+            : has ? has[0].toUpperCase() + has.slice(1) : "Waiting";
+      return { id: a.id, name: a.name, css: a.css, depth: Math.min(depth, 3), text, running: a.running || a.active, helper: Boolean(a.helper), go: Boolean(a.node) };
     });
     const key = JSON.stringify(rows);
     if (key === listed) return;
     listed = key;
     panel.hidden = !rows.length;
-    const working = rows.filter((r) => r.running).length;
-    title.textContent = working ? `Agents · ${working} working` : `Agents · ${rows.length}`;
+    const working = rows.filter((r) => r.running && !r.helper).length, helping = rows.filter((r) => r.running && r.helper).length;
+    title.textContent = ["Agents", working ? `${working} working` : rows.filter((r) => !r.helper).length, helping && count(helping, "helper")].filter(Boolean).join(" · ");
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.agent : "";
     list.replaceChildren(...rows.map((r) => {
       const row = el("div", `dbl-agent${r.running ? "" : " is-idle"}`);
@@ -205,10 +258,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     const out = eye.z > 0 || Math.abs(flat.x) > 1 || Math.abs(flat.y) > 1;
     a.cursor.hidden = out;
     a.mark.hidden = !out;
-    if (!out) {
-      a.cursor.style.transform = `translate(${((flat.x * 0.5 + 0.5) * w).toFixed(1)}px,${((0.5 - flat.y * 0.5) * h).toFixed(1)}px)`;
-      return;
-    }
+    if (!out) return point(a, (flat.x * 0.5 + 0.5) * w, (0.5 - flat.y * 0.5) * h);
     const text = `${a.name} · ${a.part}`;
     if (a.mark.lastChild.textContent !== text) {
       a.mark.lastChild.textContent = text;
@@ -219,6 +269,37 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     const room = Math.min((w / 2 - wide / 2 - 8) / Math.abs(x), (h / 2 - tall / 2 - 8 - (y > 0 ? TOOLBAR : 0)) / Math.max(Math.abs(y), 1e-6));
     a.mark.firstChild.style.transform = `rotate(${Math.atan2(y, x).toFixed(3)}rad)`;
     a.mark.style.transform = `translate(${(w / 2 + x * room - wide / 2).toFixed(1)}px,${(h / 2 + y * room - tall / 2).toFixed(1)}px)`;
+  }
+
+  function point(a, x, y) {
+    a.x = x;
+    a.y = y;
+    a.cursor.style.transform = `translate(${x.toFixed(1)}px,${y.toFixed(1)}px)`;
+  }
+
+  /** Who works without a part of its own, one below the other: next to the agent it works for, else
+   *  at the model, else in the middle of the empty view. */
+  function gather() {
+    const rows = new Map(); // whose cursor they stand at -> how many already do
+    for (const a of waiting) {
+      if (a.at) continue;
+      let by = agents.get(a.lead);
+      for (let n = 0; by && !by.at && n < 8; n++) by = agents.get(by.lead);
+      if (by && !by.at) by = undefined;
+      const n = (rows.get(by) || 0) + 1;
+      rows.set(by, n);
+      let x = by?.x, y = by?.y, there = by && !by.cursor.hidden;
+      if (!by) {
+        const top = home?.();
+        flat.set(0, 0.4, 0);
+        if (top) flat.copy(top).project(camera);
+        there = !top || (flat.z < 1 && Math.abs(flat.x) < 1 && Math.abs(flat.y) < 1);
+        x = (flat.x * 0.5 + 0.5) * host.clientWidth;
+        y = (0.5 - flat.y * 0.5) * host.clientHeight;
+      }
+      a.cursor.hidden = !there;
+      if (there) point(a, x + 22, y + 12 + 24 * n);
+    }
   }
 
   /** One frame; true while a cursor moves. Between two runs an agent thinks for minutes: its cursor
@@ -252,6 +333,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
       if (busy || !there) any = true;
       put(a);
     }
+    gather();
     const key = JSON.stringify(work);
     if (key !== told) {
       told = key;
@@ -261,7 +343,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
   }
 
   return {
-    set, step, drawList,
+    set, setTeam, step, drawList,
     /** The agent a change belongs to when the snapshot doesn't say: who named the part, else who works. */
     owner(row, rows) {
       const named = rows.find((a) => (a.parts || []).includes(row));
@@ -272,13 +354,16 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     forget(node) { for (const a of agents.values()) if (a.node === node) a.node = null; },
     color: (id) => agents.get(id)?.color,
     name: (id) => agents.get(id)?.name || "",
+    /** The time-lapse knows only the chat that made a part: its row in the list. */
+    idOf: (id) => (!id || agents.has(id) ? id : [...agents.keys()].find((k) => chatOf(k) === id) || id),
     /** The chats behind the list, leads first: several runs of one chat ("id#0", "id#1") are one. */
     people() {
       const out = new Map();
       for (const [a] of tree()) {
-        const id = a.id.split("#")[0], known = out.get(id);
-        if (known) known.running ||= a.running;
-        else if (id) out.set(id, { id, name: a.name, running: a.running });
+        if (a.helper) continue; // it answers its agent only
+        const id = chatOf(a.id), known = out.get(id), running = a.running || a.active;
+        if (known) known.running ||= running;
+        else if (id) out.set(id, { id, name: a.name, running });
       }
       return [...out.values()];
     },
@@ -287,7 +372,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
       agents.forEach(paint);
       drawList();
     },
-    cursors: () => [...agents.values()].filter((a) => a.at).map((a) => ({ id: a.id, name: a.name, part: a.part, away: !a.mark.hidden })),
+    cursors: () => [...agents.values()].filter((a) => a.at || !a.cursor.hidden).map((a) => ({ id: a.id, name: a.name, part: a.part, away: !a.mark.hidden })),
     dispose: () => layer.remove(),
   };
 }

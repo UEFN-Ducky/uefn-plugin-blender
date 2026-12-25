@@ -16,6 +16,7 @@
   var LOST_MS = 15 * 1000; // a stopped turn never says "done": ask Blender again after this
   var IDLE_POLL_MS = 1500;
   var HEADLESS_POLL_MS = 700; // reading a headless run's files never holds Blender up
+  var TEAM_MS = 3000; // how often an open view asks who works on the build
   var FIND_MS = 6000; // how often a working chat is checked for a headless run
   var GAP = 10;
   var base = ((document.currentScript && document.currentScript.src) || "").replace(/boot\.js.*$/, "");
@@ -32,6 +33,7 @@
   var placeTimer = 0, pollTimer = 0, polling = false, session = 0;
   var since = "", dirty = true, offline = false;
   var working = []; // [{id, name, part}]: which agent is on which part, from the view
+  var teamTimer = 0, active = 0; // active: how many agents work on it, also without a part yet
 
   // ------------------------------------------------------------------ helpers
   function rpc(method, params) {
@@ -246,6 +248,9 @@
 
   /** "Working on cowl", or for a team "3 agents: cowl, seat, wheel_FL". */
   function workText() {
+    if (active > 1 && active > working.length) {
+      return active + " agents working" + (working.length ? ": " + working.map(function (w) { return w.part; }).join(", ") : "");
+    }
     if (!working.length) return "Working…";
     if (working.length === 1) return "Working on " + working[0].part;
     return working.length + " agents: " + working.map(function (w) { return w.part; }).join(", ");
@@ -263,7 +268,7 @@
   function paint(problem) {
     if (!root) return;
     if (!open) return;
-    var last = chats[openFor], running = Boolean(last && last.running);
+    var last = chats[openFor], running = Boolean((last && last.running) || active);
     panel.classList.toggle("is-running", running);
     title.textContent = title.title = (last && (last.item || last.name)) || "Blender";
     status.textContent = status.title = offline ? "Blender isn't open"
@@ -321,6 +326,10 @@
           var headless = Boolean(chats[id] && chats[id].source === "headless");
           return rpc("live_piece", { key: key, at: at, source: headless ? "headless" : "open", chat: headless ? id : "" });
         },
+        getHistory: function () {
+          var headless = Boolean(chats[id] && chats[id].source === "headless");
+          return rpc("live_history", { source: headless ? "headless" : "open", chat: headless ? id : "" });
+        },
         getLook: function (want) { return rpc("live_look", { view: want }); },
         chat: function () { return { id: id, name: (chats[id] && chats[id].name) || "" }; },
         onWork: function (list) { working = list; paint(); },
@@ -329,6 +338,7 @@
       recolor();
       if (!quiet) view.focus(); // opened by itself: the person may be typing
       poll(0);
+      askTeam();
     }).catch(function (err) {
       if (mine === session) paint(err.message || "This PC can't show 3D here");
     });
@@ -404,9 +414,11 @@
     open = false;
     session += 1;
     clearTimeout(pollTimer);
+    clearTimeout(teamTimer);
     if (view) view.dispose();
     view = null;
     working = [];
+    active = 0;
     here = false;
     place();
     if (!dock.hidden) pill.focus({ preventScroll: true });
@@ -483,6 +495,40 @@
     });
   }
 
+  // --------------------------------------------------------------------- team
+  /** Who works in the app right now: the chats with a running turn, and their quick helpers. An app
+   *  without one of the two calls answers with none. */
+  function whoWorks() {
+    var ask = function (method) { return app(method, []).catch(function () { return null; }); };
+    return Promise.all([ask("list_running_agents"), ask("list_helpers")]).then(function (got) {
+      var helpers = [];
+      Object.keys(got[1] || {}).forEach(function (chat) {
+        (Array.isArray(got[1][chat]) ? got[1][chat] : []).forEach(function (h) {
+          helpers.push({ id: h.id, chat: chat, task: h.task, state: h.state, now: h.now ? { tool: h.now.tool } : null });
+        });
+      });
+      return { running: Array.isArray(got[0]) ? got[0] : [], helpers: helpers };
+    });
+  }
+
+  /** An agent is in the view from its first minute, not only once Blender made something. */
+  function askTeam() {
+    clearTimeout(teamTimer);
+    if (!view) return;
+    var away = document.hidden || !here, mine = session;
+    teamTimer = setTimeout(askTeam, away ? 500 : TEAM_MS);
+    if (away) return;
+    whoWorks().then(function (now) {
+      return rpc("live_team", { chat: openFor, running: now.running }).then(function (out) {
+        if (mine !== session || !view || !out || !out.ok) return;
+        var team = out.team || [];
+        active = team.filter(function (t) { return t.active; }).length;
+        view.setTeam({ team: team, helpers: now.helpers.filter(function (h) { return team.some(function (t) { return t.id === h.chat; }); }) });
+        paint();
+      });
+    }).catch(function () { /* the next look has it */ });
+  }
+
   // -------------------------------------------------------------------- notes
   /** One of the app's own calls, the way the chat box makes it. Files go over HTTP when the app
    *  serves its page itself: megabytes through the window's bridge can hang it. */
@@ -529,14 +575,19 @@
     });
   }
 
-  /** The Blender tab is a walled page that can't reach the chats: it hands its notes to this one. */
+  /** The Blender tab is a walled page that can't reach the chats: it hands its notes to this one,
+   *  and asks it who works. */
   function onTabNotes(e) {
     var d = e.data;
-    if (!d || d.channel !== "uefn-ducky-blender-notes" || !d.id) return;
+    if (!d || (d.channel !== "uefn-ducky-blender-notes" && d.channel !== "uefn-ducky-blender-team") || !d.id) return;
     var ours = Array.prototype.some.call(document.querySelectorAll("iframe"), function (f) {
       return f.contentWindow === e.source && /\/plugin-ui\/blender\//.test(f.src);
     });
     if (!ours) return;
+    if (d.channel === "uefn-ducky-blender-team") {
+      if (d.ask) whoWorks().then(function (now) { e.source.postMessage({ channel: d.channel, id: d.id, now: now }, "*"); });
+      return;
+    }
     var answer = function (ok, text) { e.source.postMessage({ channel: d.channel, id: d.id, ok: ok, text: text }, "*"); };
     Promise.resolve().then(function () { return sendNotes(d.out, d.item); }).then(function (text) { answer(true, text); }, function (err) { answer(false, err.message); });
   }

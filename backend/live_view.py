@@ -35,6 +35,7 @@ PIECE = 2 * 1024 * 1024
 MAX_KNOWN = 20_000
 TIMEOUT_S = 8.0
 SCRIPT_NAME = "uefn_ducky_live.py"
+OPEN_HISTORY = "open"  # in the plugin's folder: what the open Blender built, for the time-lapse
 FEED_PARTS = ("UEFN-Ducky", "blender_live")
 # A run that wrote nothing for this long was killed: it never says it is done.
 QUIET_S = 180.0
@@ -52,7 +53,7 @@ if live is None:
     live = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(live)
     sys.modules[name] = live
-result = live.snapshot_to_file(@PATH@, json.loads(@KNOWN@), @SINCE@, @BUDGET@)
+result = live.snapshot_to_file(@PATH@, json.loads(@KNOWN@), @SINCE@, @BUDGET@, history=@HISTORY@)
 """
 
 
@@ -65,6 +66,7 @@ def snapshot_code(script: Path, path: str, known: list[str] | None = None, since
         .replace("@SCRIPT@", json.dumps(str(script)))
         .replace("@PATH@", json.dumps(path))
         .replace("@BUDGET@", str(int(BUDGET)))
+        .replace("@HISTORY@", json.dumps(str(Path(path).parent / OPEN_HISTORY)))
         .replace("@SINCE@", json.dumps(str(since or "")))
         .replace("@KNOWN@", json.dumps(json.dumps(keys)))
     )
@@ -335,6 +337,11 @@ def _head(path: Path) -> dict[str, Any]:
     raise AssertionError
 
 
+def is_starter(o: dict[str, Any]) -> bool:
+    """Blender's own starting cube, untouched: every run that opens no file has it for a moment."""
+    return o["id"] == "Cube" and o["materials"] == ["Material"] and o["matrix"] == [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
+
+
 def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One scene from several (newest first). A part two runs hold under one name, with the same
     shape or in the same place, is one part: the newest version, credited to whoever had that shape
@@ -347,6 +354,8 @@ def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, 
             names[name] = name if materials.get(name, material) == material else f"{name}@{run['id']}"
             materials[names[name]] = material
         for o in head["objects"]:
+            if is_starter(o):
+                continue
             rows = kept.setdefault(o["id"], [])
             twin = next((k for k in rows if k["mesh"] == o["mesh"] or k["matrix"] == o["matrix"]), None)
             if twin is None:

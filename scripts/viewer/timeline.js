@@ -1,0 +1,173 @@
+/**
+ * The time-lapse: a line above the toolbar to play or drag through how the model came to be, from
+ * its first part to now. Agents think for minutes between two parts, so the line runs on steps with
+ * short pauses, not on the clock; the label says when each step really was.
+ */
+import { el, iconButton } from "./dom.js";
+
+const GAP_S = [0.12, 1.2]; // between two steps
+const LONGEST_S = 60; // of the whole time-lapse at 1x
+const SPEEDS = [1, 2, 4, 0.5];
+const PLAY = '<path d="M7 4.500l12 7.500-12 7.500z"/>', PAUSE = '<path d="M8 5v14M16 5v14"/>';
+
+const CSS = `
+.dbl-time{display:flex;align-items:center;gap:4px;width:min(620px,100%);padding:4px 6px}
+.dbl-time button{flex:none;display:grid;place-items:center;min-width:30px;height:30px;padding:0 5px;border:0;border-radius:6px;background:none;color:var(--fg);font:inherit;font-variant-numeric:tabular-nums;cursor:pointer}
+.dbl-time button:hover{background:var(--bg-hover)}
+.dbl-time input{flex:1;min-width:60px;height:24px;margin:0 4px;accent-color:var(--accent);cursor:pointer}
+.dbl-time input:focus-visible{outline:2px solid var(--border-focus);outline-offset:2px;border-radius:4px}
+.dbl-time output{flex:none;min-width:128px;font-size:12px;text-align:right;color:var(--fg-dim);font-variant-numeric:tabular-nums;white-space:nowrap}`;
+
+/** Every single part as a step of its own: {at, t, o} or {at, t, gone}. ``has(id)``: only what the model still has. */
+export function stepsOf(events, has) {
+  const steps = [];
+  let t = 0, last = 0;
+  const add = (at, what) => {
+    t += steps.length ? Math.min(Math.max(at - last, GAP_S[0]), GAP_S[1]) : GAP_S[0];
+    last = at;
+    steps.push({ at, t, ...what });
+  };
+  for (const e of events) {
+    for (const id of e.gone) if (has(id)) add(e.at, { gone: id });
+    for (const o of e.set) if (has(o.id)) add(e.at, { o: { ...o, by: e.by } });
+  }
+  const fit = Math.min(1, LONGEST_S / Math.max(t, 0.001));
+  for (const s of steps) s.t *= fit;
+  return steps;
+}
+
+/** ``load()`` gives the steps, ``show(objects, quiet)`` puts the model at one moment, ``live()`` back to now. */
+export function createTimeline(bottom, { load, show, live, onEmpty }) {
+  let steps = [], at = 0, shown = -1, speed = 1, frame = 0, last = 0, stale = false, session = 0;
+  const panel = el("div", "dbl-float dbl-time");
+  panel.hidden = true;
+  panel.setAttribute("role", "group");
+  panel.setAttribute("aria-label", "Time-lapse");
+  const play = iconButton("dbl-play", "Play", PLAY, () => (frame ? pause() : start()));
+  const line = el("input");
+  line.type = "range";
+  line.min = 0;
+  line.max = 1000;
+  line.setAttribute("aria-label", "Time-lapse");
+  const label = el("output");
+  const pace = el("button", "dbl-pace", "1x");
+  pace.type = "button";
+  pace.title = "Time-lapse speed";
+  pace.setAttribute("aria-label", "Time-lapse speed 1x");
+  pace.onclick = () => {
+    speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
+    pace.textContent = `${speed}x`;
+    pace.setAttribute("aria-label", `Time-lapse speed ${speed}x`);
+  };
+  panel.append(el("style", "", CSS), play, line, label, pace, iconButton("dbl-endtime", "Close the time-lapse, back to now", '<path d="M18 6L6 18M6 6l12 12"/>', close));
+  panel.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return e.stopPropagation();
+    e.stopPropagation();
+    close();
+  });
+  bottom.prepend(panel);
+  const total = () => (steps.length ? steps[steps.length - 1].t : 0);
+
+  line.oninput = () => {
+    pause();
+    at = (line.value / 1000) * total();
+    put(true);
+  };
+
+  function icon() {
+    play.querySelector("svg").innerHTML = frame ? PAUSE : PLAY;
+    play.title = frame ? "Pause" : "Play";
+    play.setAttribute("aria-label", play.title);
+  }
+
+  function when(s) {
+    const d = new Date(s * 1000), today = d.toDateString() === new Date().toDateString();
+    return d.toLocaleString([], { ...(today ? {} : { month: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" });
+  }
+
+  /** The model as it was at ``at``. ``quiet``: dragged there, so nothing builds itself on the way. */
+  function put(quiet) {
+    let n = 0;
+    while (n < steps.length && steps[n].t <= at + 1e-6) n += 1;
+    line.value = total() ? Math.round((at / total()) * 1000) : 1000;
+    if (n === shown) return;
+    shown = n;
+    const parts = new Map();
+    for (const s of steps.slice(0, n)) {
+      if (s.gone) parts.delete(s.gone);
+      else parts.set(s.o.id, s.o);
+    }
+    const end = n === steps.length;
+    label.textContent = `${end ? "Now" : n ? when(steps[n - 1].at) : "Start"} · ${parts.size} ${parts.size === 1 ? "part" : "parts"}`;
+    line.setAttribute("aria-valuetext", label.textContent);
+    if (end) live();
+    else show([...parts.values()], quiet);
+  }
+
+  function run(now) {
+    at = Math.min(at + Math.min((now - last) / 1000, 0.1) * speed, total());
+    last = now;
+    put(false);
+    frame = at < total() ? requestAnimationFrame(run) : 0;
+    if (!frame) icon();
+  }
+
+  async function start() {
+    if (at >= total() - 1e-6) {
+      if (stale && !(await fetchSteps())) return;
+      at = 0;
+      put(true);
+    }
+    last = performance.now();
+    cancelAnimationFrame(frame);
+    frame = requestAnimationFrame(run);
+    icon();
+  }
+
+  function pause() {
+    cancelAnimationFrame(frame);
+    frame = 0;
+    icon();
+  }
+
+  async function fetchSteps() {
+    const mine = ++session;
+    label.textContent = "Loading";
+    const got = await load().catch(() => []);
+    if (mine !== session || panel.hidden) return false;
+    steps = got;
+    stale = false;
+    shown = -1;
+    if (steps.length > 1) return true;
+    close();
+    onEmpty();
+    return false;
+  }
+
+  /** Opens and plays from the first part; pressed again, from the first part again. */
+  async function open() {
+    pause();
+    panel.hidden = false;
+    if (!(await fetchSteps())) return;
+    at = total();
+    start();
+  }
+
+  function close() {
+    pause();
+    session += 1;
+    panel.hidden = true;
+    steps = [];
+    at = 0;
+    shown = -1;
+    live();
+  }
+
+  return {
+    open, close,
+    /** The model changed meanwhile: the next time it plays it starts with the new steps. */
+    changed() { stale = true; },
+    state: () => ({ open: !panel.hidden, playing: Boolean(frame), at, total: total(), steps: steps.length }),
+    dispose() { cancelAnimationFrame(frame); session += 1; },
+  };
+}

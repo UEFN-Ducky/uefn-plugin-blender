@@ -56,6 +56,55 @@ def test_runs_name_their_chat_and_say_whether_they_still_build(studio, tmp_path:
         ("c3", "Hypercar", "car.py", 2, False, 43)]
 
 
+def test_the_team_holds_who_works_on_the_item_before_a_first_part(studio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    crew = sys.modules["blender_plugin_studio.crew"]
+    chats = {"g": ("Hypercar team", "", "lead", "1"), "lead": ("Hypercar", "g", "", ""), "engine": ("Engine", "g", "", ""),
+             "other": ("Website", "", "", ""), "old": ("Old car", "", "", ""), "idle": ("Seats", "g", "", "")}
+    monkeypatch.setattr(studio, "chat_meta", lambda c: dict(zip(("title", "group", "lead", "is_group"), chats.get(c, ("", "", "", "")), strict=True)))
+    monkeypatch.setattr(studio, "chat_title", lambda c: chats[c][0])
+    crew.set_item(str(tmp_path), "lead", "Hypercar")
+    crew.set_item(str(tmp_path), "old", "Hypercar")  # same name, days ago
+    rows = crew.team(str(tmp_path), "lead", ["engine", "other", "g"], ["lead", "idle"])
+    # Not the group, a chat of another job or one from days ago.
+    assert sorted((r["name"], r["active"], (r["lead"] or {}).get("id")) for r in rows if r["id"] != "lead") == [("Engine", True, "lead"), ("Seats", False, "lead")]
+    assert rows[0]["id"] == "lead" and rows[0]["lead"] is None and len(rows) == 3
+    # A member that watches sees its lead too.
+    assert {r["id"] for r in crew.team(str(tmp_path), "engine", ["engine"])} == {"engine", "lead"}
+    assert crew.team(str(tmp_path), "", ["engine"]) == []
+
+
+def test_the_time_lapse_joins_the_runs_of_a_team(studio, tmp_path: Path) -> None:
+    def part(name: str, mesh: str, x: int = 0) -> dict:
+        return {"id": name, "mesh": f"mesh:{mesh}", "materials": ["Paint"], "matrix": [x], "wire": False}
+
+    def paint(red: float) -> dict:
+        return {"Paint": {"color": [red, 0, 0]}}
+
+    lead, seat = tmp_path / "lead", tmp_path / "seat"
+    for base in (lead, seat):
+        (base / "runs").mkdir(parents=True)
+        (base / "blobs").mkdir()
+    about = json.dumps({"verts": 1, "tris": 1, "layers": [], "groups": []}).encode()
+    for base, name in ((lead, "t1"), (lead, "t2"), (lead, "j"), (seat, "s")):
+        (base / "blobs" / studio.live_view._blob_name(f"mesh:{name}")).write_bytes(len(about).to_bytes(4, "little") + about + bytes(32))
+    # A run from before the log: only its last scene. Then one that starts over, reshapes and repaints.
+    (lead / "runs" / "1000-1.json").write_text(json.dumps({"at": 10, "objects": [part("tub", "t1")], "materials": paint(0.1)}))
+    lines = [{"at": 20, "set": [part("tub", "t1")], "gone": [], "materials": paint(0.1)},
+             {"at": 21, "set": [part("tub", "t2"), part("jig", "j")], "gone": [], "materials": {}},
+             {"at": 22, "set": [], "gone": ["jig"], "materials": paint(0.9)}]
+    (lead / "runs" / "2000-1.log").write_text("\n".join(map(json.dumps, lines)) + '\n{"at": 23, "se')
+    (seat / "runs" / "2500-1.log").write_text(json.dumps({"at": 21.5, "set": [part("tub", "t1"), part("seat", "s"), part("belt", "tidied away")], "gone": [], "materials": paint(0.1)}))
+    out = sys.modules["blender_plugin_studio.history"].history([{"chat": "a", "base": lead}, {"chat": "b", "base": seat}])
+    seen = [(e["at"], e["by"], [(o["id"], o["mesh"]) for o in e["set"]], e["gone"]) for e in out["events"]]
+    assert seen[:2] == [(10, "a", [("tub", "mesh:t1")], []), (21, "a", [("tub", "mesh:t2"), ("jig", "mesh:j")], [])], "starting over is no step"
+    assert ("seat", "mesh:s") in seen[2][2] and seen[2][1] == "b"
+    assert seen[3][0] == 22 and seen[3][3] == ["jig"] and [i for i, _m in seen[3][2]] == ["tub"], "repainted"
+    first, last = out["events"][0]["set"][0], out["events"][3]["set"][0]
+    assert [out["materials"][o["materials"][0]]["color"][0] for o in (first, last)] == [0.1, 0.9], "each paint at its time"
+    assert set(out["blobs"]) == {"mesh:t1", "mesh:t2", "mesh:j", "mesh:s"} and out["blobs"]["mesh:s"]["size"] == 32
+    assert not any(o["id"] == "belt" for e in out["events"] for o in e["set"])
+
+
 def test_files_come_from_sandboxes_recent_files_and_own_saves(studio, tmp_path: Path) -> None:
     work = _run(tmp_path, "c1", 41, done=True) / "work"
     for name in ("out/car.blend", "out/car.fbx", "notes.txt", ".venv/lib/x.blend", "node_modules/y.glb", "repo/.git/HEAD", "repo/kit.fbx"):

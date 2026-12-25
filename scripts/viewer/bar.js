@@ -83,7 +83,7 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
     ...tools.values(), sep(),
     iconButton("dbl-fit", "Show everything (F)", '<path d="M3 8V5a2 2 0 012-2h3M16 3h3a2 2 0 012 2v3M21 16v3a2 2 0 01-2 2h-3M8 21H5a2 2 0 01-2-2v-3"/>', onFit),
     speed,
-    iconButton("dbl-replay", "Replay the build", '<path d="M3 12a9 9 0 103-6.700L3 8M3 3v5h5"/>', onReplay),
+    iconButton("dbl-replay", "Time-lapse: watch it being built, from the first part to now", '<path d="M3 12a9 9 0 103-6.700L3 8M3 3v5h5M12 7.500V12l3.500 2"/>', onReplay),
     sep(), lamp, helper);
   bottom.append(help, lights, bar);
   host.appendChild(bottom);

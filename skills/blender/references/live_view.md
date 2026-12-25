@@ -1,6 +1,6 @@
 ---
 description: "Show the person your Blender work live (Watch in 3D): call blender_live_view first, share one item name when several agents build one model, and load the watcher in every headless blender -b run, background script or job runner"
-keywords: "headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor, notes, comment, feedback on the 3D view"
+keywords: "quick helper, quick-helper, helpers, look up, speed up, headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor, notes, comment, feedback on the 3D view"
 metadata:
   label: "Live view"
 ---
@@ -11,7 +11,9 @@ The **Watch in 3D** button above the chat opens a look-only 3D view of your scen
 
 The view's title is the `item`. A cursor with your chat's name goes to the part you are on, and the status line says the part's name. So name every object when you create it. In a call that edits existing objects, use their names (`bpy.data.objects["wheel_FL"]`): your cursor goes there while the call runs.
 
-The button stays above your chat until the person closes it, and only they open it again, with `/blender watch` in the chat box. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent.
+A time-lapse button plays the whole build from the first part to now, by everyone on the item. It is made from your runs: finished parts under stable names, one after the other, give a good one.
+
+The button stays above your chat until the person closes it, and only they open it again, with `/blender watch` in the chat box. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent. Teammates are in that list, with a cursor, from the moment they start, before their first part; quick helpers stand under the agent that sent them.
 
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
 
@@ -30,6 +32,16 @@ In the view the person clicks a part, writes a note, adds pictures or files, and
 
 Nothing else to do. The view updates after every `blender_execute_blender_code` call, never in the middle of one, so make one part per call.
 
+## Quick helpers: never look things up alone
+
+When your start rules say "Quick helpers", you have a `quick-helper` (your `Agent` tool). It only reads: files, skills, Blender docs, web pages. It can't run Blender, build or look at the scene.
+
+- **Before you model, send up to three in one message**, one question each. Good ones: "Real sizes of a V10 engine block, heads and intake, in mm, with sources", "Which functions in `work/tools/kit.py` make bolts and pipes? Name, arguments, line", "How does bpy 5.x make a bevel with custom profile points? Exact property names".
+- Send them again whenever a part needs facts you don't have, for the next parts while the current one renders in the background.
+- One file, or one bpy name (`blender_get_python_api_docs`): look yourself, that is faster.
+- Building is never a helper's job: that is a parallel run or a sub-agent (below). A sub-agent sends its own helpers.
+- How to ask well: `skill_read_subskill("ducky", "quick_helpers")`.
+
 ## Several agents on one model
 
 ### Pick the fastest way
@@ -45,6 +57,7 @@ Count the parts that can be made without waiting for each other, then take the f
 
 - Agents and teams come from UEFN Ducky itself (`skill_read_subskill("ducky", "groups_and_lanes")`). The Blender tools only show them: a team's agents share one view by themselves, sub-agents listed under their lead.
 - **One sub-agent, one part, then it ends.** Its task names: the `item`, its part names, origin, units, exact place and size, the points where it meets other parts, the style, and the file to save. It saves its `.blend`, answers with the path and the part names, and stops. Its parts stay in the view.
+- **Nobody can open another agent's sandbox.** Before a sub-agent starts, copy what it needs (sizes, scripts, material kit, reference pictures, base `.blend`) into **its own** sandbox's `work` folder, or into a folder of the project everyone can read, and name that path in its task. A path into your sandbox stops it at its first step.
 - Make the plan and the shared sizes **before** anyone starts, then start everyone at once. The lead builds a part too instead of waiting.
 - Mirrored and repeated parts are never a task: build one, instance the rest in the final scene.
 - Each Blender run needs memory: more than 4 at once on one PC is usually slower, not faster.

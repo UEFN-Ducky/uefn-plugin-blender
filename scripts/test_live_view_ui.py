@@ -7,6 +7,7 @@ import base64
 import functools
 import http.server
 import json
+import os
 import struct
 import threading
 from pathlib import Path
@@ -29,7 +30,10 @@ body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui}
 window.__pushes = []; window.__calls = [];
 window.__uefnPanelPush = (e) => window.__pushes.push(e.type);
 window.__reply = () => ({ok: false, offline: true, error: "Blender isn't open"});
-window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => { window.__calls.push([m, p]); return window.__reply(p); }})};
+window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => {
+  if (m === 'live_team') return {ok: true, team: (window.__team || (() => []))(p)};
+  if (m === 'live_history') return window.__history || {ok: false};
+  window.__calls.push([m, p]); return window.__reply(p); }})};
 window.activity = (phase, conv = "c1", extra = {}) => window.__uefnPanelPush(
   {type: "blender_activity", plugin_id: "blender", conv_id: conv, phase, summary: "", at: Date.now(), ...extra});
 </script><script src="/ui/boot.js?t=1"></script>"""
@@ -263,6 +267,89 @@ def test_the_list_shows_sub_agents_under_their_lead_and_go_takes_the_person_ther
     assert _camera(page)[0] > before[0] + 5, "right at the wheel"
     page.click(".dbl-agents__head")
     assert rows.first.is_hidden()
+
+
+def test_agents_without_a_part_and_quick_helpers_are_in_the_view_from_the_start(page) -> None:
+    page.evaluate("""() => {
+      window.running = ['a', 'e', 'elsewhere'];
+      window.helpers = {e: [{id: 'h1', task: 'V10 <b>sizes', state: 'working', now: {tool: 'web_search'}}, {id: 'h2', task: 'Bolt kit', state: 'done'}],
+        elsewhere: [{id: 'h3', task: 'Not this build', state: 'working'}]};
+      window.pywebview = {api: {list_running_agents: async () => window.running, list_helpers: async () => window.helpers}};
+      const lead = {id: 'a', name: 'Hypercar ducky', lead: null};
+      window.__team = (p) => [{id: 'a', name: 'Hypercar ducky', lead: null}, {id: 'e', name: 'Engine', lead}, {id: 'i', name: 'Interior', lead}]
+        .map(t => ({...t, active: p.running.includes(t.id)})); }""")
+    snap = {**cube_snapshot("run:1"), "running": False, "name": "Hypercar", "agents": [{"id": "a#0", "name": "Hypercar ducky", "running": False, "lead": None}]}
+    snap["objects"][0]["by"] = "a#0"
+    page.evaluate("s => { window.__snap = s; window.__reply = (p) => p.since === window.__snap.rev ? {...window.__snap, same: true} : window.__snap; }", snap)
+    page.evaluate("activity('look', 'c1', {source: 'headless'})")
+    page.click(".dbl-pill")
+    rows = page.locator(".dbl-agent")
+    page.wait_for_function("document.querySelectorAll('.dbl-agent').length === 5", timeout=8000)
+    assert rows.locator("b").all_inner_texts() == ["Hypercar ducky", "Engine", "V10 <b>sizes", "Bolt kit", "Interior"]
+    assert rows.locator("small").all_inner_texts() == [
+        "Working · made 1 part", "Getting started", "Quick helper · Searching the web", "Quick helper · Done", "Waiting"]
+    assert page.locator(".dbl-agents__head span").first.inner_text() == "Agents · 2 working · 1 helper"
+    assert page.locator(".dbl-status").inner_text() == "2 agents working"
+    # Engine and its helper have no part: their cursors stand at their lead's, one below the other.
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.wait_for_timeout(1500)
+    spots = {n: page.locator(".dbl-cursor:visible", has_text=n).bounding_box() for n in ("Hypercar", "Engine", "V10")}
+    assert spots["Hypercar"]["y"] < spots["Engine"]["y"] < spots["V10"]["y"] and page.locator(".dbl-cursor:visible").count() == 3
+    page.locator(".dbl-stage").screenshot(path=os.environ["SHOT"]) if os.environ.get("SHOT") else None
+    # Its first run shows a part: one row still, now with a cursor of its own.
+    page.evaluate("""() => { const s = window.__snap = structuredClone(window.__snap); s.rev = 'run:2'; s.meshes = {};
+        s.agents.push({id: 'e#0', name: 'Engine', running: true, lead: {id: 'a#0', name: 'Hypercar ducky', lead: null}});
+        s.objects.push({...s.objects[0], id: 'block', by: 'e#0', matrix: [1,0,0,0, 0,1,0,0, 0,0,1,0, 4,0,0,1]}); }""")
+    page.wait_for_function("window.__view.stats().cursors.some(c => c.name === 'Engine' && c.part === 'block')")
+    assert rows.count() == 5 and rows.locator("small").nth(1).inner_text() == "Working on block"
+    # The helpers' turn is over.
+    page.evaluate("window.helpers = {}")
+    page.wait_for_function("document.querySelectorAll('.dbl-agent').length === 3", timeout=8000)
+    assert page.locator(".dbl-cursor.is-helper").count() == 0
+
+
+def test_the_time_lapse_plays_and_scrubs_from_the_first_part_to_now(page) -> None:
+    snap = cube_snapshot(objects=4)
+    _open(page, snap)
+    page.wait_for_function("window.__view.stats().building === 0")
+    paint = {f"Red@{i}": snap["materials"]["Red"] for i in range(4)}
+    parts = [{**o, "materials": [f"Red@{i}"]} for i, o in enumerate(snap["objects"])]
+    start = 1_700_000_000
+    page.evaluate("h => { window.__history = h; }", {"ok": True, "materials": paint, "blobs": {}, "events": [
+        {"at": start, "by": "c1", "set": [{**parts[0], "matrix": [*parts[0]["matrix"][:14], 9, 1]}], "gone": []},
+        {"at": start + 5, "by": "c1", "set": [{**parts[0], "id": "scrap"}, parts[1]], "gone": []},
+        {"at": start + 4000, "by": "c1", "set": [parts[0], parts[2], parts[3]], "gone": ["scrap"]}]})
+    before = _camera(page)
+    page.click(".dbl-replay")
+    page.wait_for_function("window.__view.stats().time.playing && window.__view.stats().objects < 4")
+    page.wait_for_function("window.__view.stats().time.playing === false", timeout=15000)
+    state = _state(page)
+    assert state["time"]["steps"] == 5, "what the model has no more is left out"
+    assert state["time"]["total"] < 7, "an hour of thinking is a short pause"
+    assert state["objects"] == 4 and page.locator(".dbl-time output").inner_text() == "Now · 4 parts"
+    line = page.locator(".dbl-time input")
+
+    def drag(to: int) -> None:
+        line.evaluate("(n, v) => { n.value = v; n.dispatchEvent(new Event('input')); }", to)
+
+    drag(500)
+    assert _state(page)["objects"] == 2 and _state(page)["building"] <= 4
+    drag(0)
+    assert _state(page)["objects"] == 0 and page.locator(".dbl-time output").inner_text() == "Start · 0 parts"
+    # A new part arrives meanwhile: the past stays on screen until the person is back at now.
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", {**cube_snapshot("1:9", objects=5), "meshes": {}})
+    page.evaluate("activity('done')")
+    page.wait_for_timeout(1200)
+    assert _state(page)["objects"] == 0
+    page.locator(".dbl-time").screenshot(path=os.environ["SHOT"].replace("team", "time")) if os.environ.get("SHOT") else None
+    page.click(".dbl-endtime")
+    page.wait_for_function("window.__view.stats().objects === 5")
+    assert page.locator(".dbl-time").is_hidden() and _camera(page) == before, "it never moves the person"
+    # Nothing recorded: the old replay.
+    page.evaluate("window.__history = null")
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.click(".dbl-replay")
+    page.wait_for_function("window.__view.stats().building === 5")
 
 
 def test_the_camera_never_moves_by_itself_and_a_marker_points_to_work_out_of_sight(page) -> None:

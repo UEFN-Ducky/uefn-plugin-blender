@@ -166,6 +166,17 @@ def test_notes_from_the_tab_go_out_through_the_apps_own_window(tab) -> None:
     assert sent[0] == "c1" and "of Hypercar" in sent[1] and "rounder" in sent[1] and "C:/chat/view.jpg" in sent[1]
 
 
+def test_the_tab_lists_the_whole_team_with_its_helpers(tab) -> None:
+    page, f = tab(studio_state(runs=[run_row(item="Hypercar")]), cube_snapshot())
+    page.evaluate("""() => { window.pywebview = {api: {list_running_agents: async () => ['e'],
+          list_helpers: async () => ({e: [{id: 'h', task: 'V10 sizes', state: 'working'}]})}};
+        window.replies.live_team = (p) => ({ok: true, team: [{id: 'c1', name: 'Car', active: false, lead: null},
+          {id: 'e', name: 'Engine', active: p.running.includes('e'), lead: {id: 'c1', name: 'Car', lead: null}}]}); }""")
+    page.add_script_tag(path=str(ROOT / "ui" / "boot.js"))
+    f.locator(".dbl-agent", has_text="V10 sizes").wait_for(timeout=8000)
+    assert f.locator(".dbl-agent b").all_inner_texts() == ["Car", "Engine", "V10 sizes"]
+
+
 def test_the_plugin_is_listed_with_a_tab_a_button_and_its_page() -> None:
     contributes = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))["contributes"]
     assert contributes["settings.tabs"][0]["ui"] == contributes["header.buttons"][0]["action"] == "panel:studio"

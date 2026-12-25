@@ -57,6 +57,7 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 3. Work in the open Blender with `blender_execute_blender_code` unless you need a headless run. Never go headless without the watcher below.
 4. **Several agents on one model: every agent passes the same `item`.** The person then sees all parts in one view, with a named cursor per agent. **Four or more independent parts? Read `live_view`, "Several agents on one model", before you start:** it says when parallel runs, sub-agents (one part each, then they end) or a team is fastest, and the rules for sharing a model.
 5. **Give every object its real name when you create it** (`wheel_FL`, never `Cube.003`): the view shows the name of the part you are on, and your cursor goes to it.
+6. **Use quick helpers for every look-up** when your start rules name them: before you model, send up to three `quick-helper`s in one message (real sizes, bpy facts, what your own scripts hold) and build from their answers. They only read, never build. The person sees them in the view, under your name (`live_view`, "Quick helpers").
 
 While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.
 
@@ -145,7 +146,7 @@ Ducky bpy + UEFN ship. Load `core` (this file) for the execute contract.
 | Id | When |
 |----|------|
 | `bpy_fundamentals` | bpy data/context/ops model, modes, selection, bmesh, safe scripting |
-| `live_view` | Showing the person your work live, several agents on one model, headless `blender -b` runs, job runners, when nothing shows |
+| `live_view` | Showing the person your work live, quick helpers, several agents on one model, sharing files with sub-agents, headless `blender -b` runs, job runners, when nothing shows |
 | `scene_organization` | Naming `COL_`/`SM_`/`SK_`/`MAT_`, collections, units, orphan purge |
 | `verify_loop` | Screenshot compare discipline, shading modes, turntables |
 | `topology_fundamentals` | Poles, edge flow, n-gons, density — why shading/deform fails |
