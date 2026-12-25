@@ -35,7 +35,7 @@ const untouched = ({ objects: [o, more] }) =>
  *  ``key``: views with the same key share their unsent notes. ``getLook(settings)``: the plugin's
  *  ``live_look``, Blender's light and screen colors. ``getPiece(key, at)``: its ``live_piece``, the
  *  next bytes of a mesh or picture too big for one reply. ``getHistory()``: its ``live_history``. */
-let light = "studio"; // the pick stays for the next view
+let light = ""; // the person's pick, which stays for the next view; none: the scene's own light when it has one
 
 function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory, key = "" } = {}) {
   const renderer = new THREE.WebGLRenderer({ powerPreference: "high-performance" });
@@ -47,7 +47,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   host.appendChild(canvas);
 
   const scene = new THREE.Scene();
-  const looks = createLook(renderer, scene);
+  const looks = createLook(renderer, scene, () => nodes.values());
   const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
   camera.rotation.order = "YXZ";
   scene.add(camera);
@@ -89,8 +89,8 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     onFit: () => { frameAll(); focus(); },
     onReplay: () => time.open(),
     onSpeed: setSpeed,
-    light,
-    onLight: (name) => { light = name; askLook(); },
+    light: light || "studio",
+    onLight: (name) => { light = name; stage(); askLook(); wake(); },
   });
   const notes = createNotes(host, bar, {
     camera, world, canvas, key, chat, wake, look, onSend,
@@ -150,12 +150,13 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     const crewed = crew.step(now, dt); // HTML over the picture: a cursor on its way needs no new picture
     notes.step();
     const shining = effects.shining();
-    if (busy && !moving && !shining) changed = true; // what moved is still in the last picture
+    if (busy && moving) looks.hurry(dt * 1000);
+    if (busy && !moving) changed = true; // what moved is still in the last picture
     let more = false;
     if (changed || moving || !shining || now - drawn >= CALM_MS) {
-      more = looks.render(camera, !changed && !moving && !shining);
+      more = looks.render(camera, !changed && !moving, shining);
       drawn = now;
-      busy = moving || shining;
+      busy = moving;
       changed = false;
     }
     if (moving || crewed || more || shining) frame = requestAnimationFrame(tick);
@@ -175,7 +176,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   let settings = {}, asked = "", again = 0;
   /** Blender makes each look once per PC, in a few seconds: ask until it is there. */
   function askLook() {
-    const want = JSON.stringify({ ...settings, light });
+    const want = JSON.stringify({ ...settings, light: light === "scene" ? "studio" : light || "studio" });
     if (!getLook || disposed || want === asked) return;
     asked = want;
     clearTimeout(again);
@@ -187,6 +188,23 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       }
     }, () => { asked = ""; }); // the next change of the scene asks again
     ask();
+  }
+
+  let lit = "", staged = false;
+  /** Lights the model with the scene's own lamps and world, or with Blender's preview light. */
+  function stage() {
+    const has = Boolean(latest?.lamps?.length || latest?.world);
+    bar.setScene(has);
+    const on = has && (!light || light === "scene");
+    bar.setLight(on ? "scene" : light && light !== "scene" ? light : "studio");
+    const images = latest?.world?.images || [];
+    const now = on ? JSON.stringify([latest.lamps, latest.world, latest.rays, images.map((k) => textures.get(k)?.version)]) : "";
+    if (now === lit) return;
+    lit = now;
+    looks.stage(on ? { lamps: latest.lamps || [], world: latest.world, rays: latest.rays } : null, picture);
+    if (staged === on) return;
+    staged = on;
+    for (const node of nodes.values()) dress(node);
   }
 
   function setLook(look) {
@@ -314,7 +332,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   function click(e) {
     const r = canvas.getBoundingClientRect();
     ray.setFromCamera(new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, 1 - ((e.clientY - r.top) / r.height) * 2), camera);
-    const parts = [...nodes.values()].filter((n) => !n.userData.dress.includes(faint)); // not the studio around it
+    const parts = [...nodes.values()].filter((n) => !n.userData.wears.back); // not the studio around it
     const hit = ray.intersectObjects(parts, false)[0];
     if (hit) notes.place(hit.object, hit.point, tool === "comment");
     else if (tool === "comment" && nodes.size) {
@@ -491,12 +509,14 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   }
 
   function texture(img) {
-    const t = img.file ? new THREE.Texture() : new THREE.DataTexture(bytes(img.rgba), img.w, img.h);
-    if (img.file) {
+    const t = img.half ? new THREE.DataTexture(new Uint16Array((img.raw || bytes(img.data)).slice().buffer), img.w, img.h, THREE.RGBAFormat, THREE.HalfFloatType)
+      : img.file ? new THREE.Texture() : new THREE.DataTexture(bytes(img.rgba), img.w, img.h);
+    if (img.file && !img.half) {
       createImageBitmap(new Blob([img.raw || bytes(img.data)]), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" }).then((bitmap) => {
         if (disposed) return bitmap.close();
         t.image = bitmap; // its copies share the same source
         for (const c of [t, ...(copies.get(t) || [])]) c.needsUpdate = true;
+        stage();
         wake();
       }, () => { /* a broken picture stays black */ });
       t.flipY = false;
@@ -508,7 +528,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.generateMipmaps = true;
     t.anisotropy = 16;
-    if (!img.file) t.needsUpdate = true;
+    if (!img.file || img.half) t.needsUpdate = true;
     return t;
   }
 
@@ -583,7 +603,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       return row ? (row.ready ? row.exact : row.quick) : plain;
     });
     for (const { materialIndex: i } of node.geometry.groups) while (list.length <= i) list.push(list[list.length - 1] || plain);
-    effects.dress(node, back ? list.map(() => faint) : wired ? list.map(() => wire) : list);
+    effects.dress(node, back && !staged ? list.map(() => faint) : wired ? list.map(() => wire) : list);
   }
 
   const wire = new THREE.MeshBasicMaterial({ color: 0x888888, wireframe: true, transparent: true, opacity: 0.35 });
@@ -614,6 +634,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     if (worn !== snap.materials) for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
     worn = snap.materials;
     if (snap.view) settings = snap.view;
+    stage();
     askLook();
     const first = nodes.size === 0;
     const added = [];
@@ -657,8 +678,10 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     }
     if (first) added.sort((a, b) => a.userData.box.min.y - b.userData.box.min.y); // from the ground up
     if (!quiet) assemble(added);
+    let gone = false;
     for (const [id, node] of nodes) {
       if (live.has(id)) continue;
+      gone = true;
       effects.finish(node);
       crew.forget(node);
       if (!quiet) effects.vanish(node);
@@ -674,6 +697,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       node.userData.wears.back = true;
       dress(node);
     }
+    if (added.length || gone) looks.shadows();
     if (!model.isEmpty()) {
       reach = Math.max(all.getSize(new THREE.Vector3()).length(), 0.01);
       const next = Math.max(model.getSize(new THREE.Vector3()).length(), 0.01);
@@ -750,7 +774,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       forget(row);
       materials.delete(name);
     }
-    const usedImages = new Set([...materials.values()].flatMap((r) => r.images));
+    const usedImages = new Set([...materials.values()].flatMap((r) => r.images).concat(latest?.world?.images || []));
     for (const [key, t] of textures) {
       if (usedImages.has(key)) continue;
       drop(t);
@@ -816,6 +840,15 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     apply, setAgents, setTeam, setColors, dispose, replay, showPart,
     frameAll,
     setLook,
+    /** Where the person is in the scene, to come back to with a new view (null: they never moved). */
+    spot: () => (touched ? { at: camera.position.toArray(), turn: camera.rotation.toArray().slice(0, 3), speed } : null),
+    goBack(spot) {
+      if (!spot) return;
+      placed = touched = true;
+      camera.position.fromArray(spot.at);
+      camera.rotation.set(...spot.turn);
+      setSpeed(spot.speed);
+    },
     /** Puts the camera at a place, looking at another (for checks against Blender's own pictures). */
     camera(at, target) {
       placed = touched = true;
@@ -828,7 +861,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus,
     known: () => [...geometries.keys(), ...textures.keys(), ...coming.keys()],
-    stats: () => ({ objects: nodes.size, coming: coming.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), time: time.state(), exact: [...materials.values()].filter((r) => r.ready).length, camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
+    stats: () => ({ objects: nodes.size, coming: coming.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), time: time.state(), light: staged ? "scene" : light || "studio", owed: looks.owed(), less: looks.less(), exact: [...materials.values()].filter((r) => r.ready).length, camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
   };
 }
 

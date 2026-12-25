@@ -56,6 +56,13 @@ float smin(float a, float b, float c) {
   return min(a, b) - h * h * h * c / 6.0;
 }
 
+vec2 equirect(vec3 d) { return vec2(-atan(d.y, d.x) / 6.2831853 + 0.5, atan(d.z, length(d.xy)) / 3.14159265 + 0.5); }
+vec2 mirror_ball(vec3 d) {
+  d.y -= 1.0;
+  float a = 2.0 * sqrt(max(-0.5 * d.y, 0.0));
+  return (a > 0.0 ? d.xz / a : d.xz) * 0.5 + 0.5;
+}
+
 vec3 rotE(vec3 v, vec3 r) { // Euler XYZ
   vec3 c = cos(r), s = sin(r);
   v = vec3(v.x, c.x * v.y - s.x * v.z, s.x * v.y + c.x * v.z);

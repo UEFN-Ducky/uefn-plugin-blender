@@ -17,7 +17,9 @@ The button stays above your chat until the person closes it, and only they open 
 
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
 
-Materials show as in Blender's Material Preview: node textures, image textures at full size, normal and bump maps, coat, glass and emission, under the preview light the person picks. Scene lamps and the scene's world do not show there. So give a part its real material as soon as it is built.
+Materials show as in Blender: node textures, image textures at full size, normal and bump maps, coat, glass and emission. So give a part its real material as soon as it is built.
+
+The scene's own light shows too, as in Blender's Rendered view with EEVEE: every lamp with its soft shadows, the world's nodes or picture as background and reflections, and the floor. Raytraced reflections show when `scene.eevee.use_raytracing` is on. A scene nobody lit is shown in Blender's Material Preview light. So for a model worth looking at, add a floor, two or three area lamps and a world early (skill `lighting`), in one script of the team only: the newest run with lamps lights the view. A `TEX_SKY` node does not show; use a picture or gradient nodes.
 
 ## Notes from the person
 

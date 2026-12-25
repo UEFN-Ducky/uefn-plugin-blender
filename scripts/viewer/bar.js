@@ -24,8 +24,8 @@ const CSS = `
 .dbl-lights button:hover{background:var(--bg-hover)}
 .dbl-lights button[aria-checked="true"]{background:var(--bg-hover);box-shadow:inset 0 0 0 1px var(--border-light)}`;
 
-/** The lights of Blender's Material Preview (backend/live_view.py LIGHTS). */
-const LIGHTS = ["Forest", "City", "Courtyard", "Interior", "Night", "Studio", "Sunrise", "Sunset"];
+/** The scene's own lamps and world, then the lights of Blender's Material Preview (backend/live_view.py LIGHTS). */
+const LIGHTS = ["Scene", "Forest", "City", "Courtyard", "Interior", "Night", "Studio", "Sunrise", "Sunset"];
 
 const TOOLS = [
   ["select", "Select (V): click a part to light it up and write a note", '<path d="M5 3l14 7-6 2-2 6z"/>'],
@@ -66,14 +66,14 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
     b.setAttribute("role", "menuitemradio");
     b.setAttribute("aria-checked", String(name.toLowerCase() === light));
     b.onclick = () => {
-      for (const o of lights.children) o.setAttribute("aria-checked", String(o === b));
+      setLight(name.toLowerCase());
       onLight(name.toLowerCase());
       showLights(false);
       lamp.focus({ preventScroll: true });
     };
     return b;
   }));
-  const lamp = iconButton("dbl-lamp", "Light: the ones of Blender's Material Preview", '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));
+  const lamp = iconButton("dbl-lamp", "Light: the scene's own, or one of Blender's Material Preview", '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));
   const sep = () => {
     const s = el("span", "dbl-sep");
     s.setAttribute("aria-hidden", "true");
@@ -88,6 +88,12 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
   bottom.append(help, lights, bar);
   host.appendChild(bottom);
 
+  function setLight(id) {
+    for (const o of lights.children) o.setAttribute("aria-checked", String(o.textContent.toLowerCase() === id));
+  }
+  /** Whether the scene has lamps or a world of its own to show it in. */
+  function setScene(has) { lights.firstChild.hidden = !has; }
+  setScene(false);
   function showHelp(on) {
     help.hidden = !on;
     helper.setAttribute("aria-expanded", String(on));
@@ -102,7 +108,7 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
   showLights(false);
 
   return {
-    bottom, bar,
+    bottom, bar, setLight, setScene,
     setTool(id) { for (const [name, b] of tools) b.setAttribute("aria-pressed", String(name === id)); },
     setSpeed(v) {
       speed.textContent = `${(v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "")}x`;

@@ -68,14 +68,17 @@ class _Capture:
     def __init__(self, dg, known, budget, max_objects=MAX_OBJECTS, max_tris=MAX_TRIS) -> None:
         self.known, self.budget, self.max_tris = known, budget, max_tris
         self.used = self.pending = self.skipped = 0
-        self.blobs, self.materials, self.objects = {}, {}, []
+        self.blobs, self.materials, self.objects, self.lamps = {}, {}, [], []
         self.needs = {}  # material -> the UV maps and attributes its nodes read
         packed, shown = {}, set()
         for inst in dg.object_instances:
             ob = inst.object
-            if not inst.show_self or ob.type not in SOLID or ob.data is None:
+            if not inst.show_self or ob.type not in SOLID | {"LIGHT"} or ob.data is None:
                 continue
             if not (inst.parent or ob).original.visible_get():  # hidden with the eye icon
+                continue
+            if ob.type == "LIGHT":
+                self.lamps.append(_lamp(ob, inst.matrix_world))
                 continue
             if len(self.objects) >= max_objects:
                 self.skipped += 1
@@ -110,12 +113,23 @@ class _Capture:
                 "id": ident, "mesh": packed[ptr], "materials": names, "matrix": matrix,
                 "wire": ob.display_type in {"WIRE", "BOUNDS"},
             })
+        self.world = self.surroundings(bpy.context.scene.world)
+
+    def surroundings(self, world):
+        """The world's nodes, as a material's: the view draws the background and its light with them."""
+        if world is None:
+            return None
+        if not (getattr(world, "use_nodes", True) and world.node_tree):
+            return {"color": list(world.color)}
+        graph = _Graph(self, world.node_tree)
+        return {"color": list(world.color), "graph": {"nodes": graph.nodes, "surface": graph.surface}, "images": sorted(graph.images)}
 
     def head(self) -> dict:
         look = bpy.context.scene.view_settings
         return {
             "view": {"transform": look.view_transform, "look": look.look, "exposure": look.exposure, "gamma": look.gamma},
             "file": os.path.basename(bpy.data.filepath), "scene": bpy.context.scene.name,
+            "lamps": self.lamps, "world": self.world, "rays": _rays(bpy.context.scene.eevee),
             "objects": self.objects, "materials": self.materials, "pending": self.pending, "skipped": self.skipped,
         }
 
@@ -142,16 +156,20 @@ class _Capture:
         state = (img.name, w, h, img.filepath, view.images.get(img.name, 0))
         srgb = img.colorspace_settings.name.lower().startswith("srgb")
         key, raw = view.keys.get(state), None
+        wide = img.is_float  # more than a screen shows: the light of a sky or a studio
         if key is None:
-            raw = _image_file(img)
+            raw = _halves(img)[0] if wide else _image_file(img)
             # A file is named by what is in it, so every run finds the one an earlier run wrote.
             key = "img:%s" % (hashlib.blake2b(raw, digest_size=12).hexdigest() if raw else "%s|%s|%dx%d|%s|%d" % (view.run, *state))
             key += "|srgb" if srgb else ""
             view.keys[state] = key
         if self._has(key):
             return key
-        raw = raw or _image_file(img) or _png(img)
-        self._put(key, {"w": w, "h": h, "srgb": srgb, "file": True}, [np.frombuffer(raw, dtype=np.uint8)])
+        if wide:
+            raw, w, h = _halves(img)
+        else:
+            raw = raw or _image_file(img) or _png(img)
+        self._put(key, {"w": w, "h": h, "srgb": srgb and not wide, "file": True, "half": wide}, [np.frombuffer(raw, dtype=np.uint8)])
         return key
 
     def material(self, mat) -> str:
@@ -301,6 +319,64 @@ def _image_file(img):
     return raw if known and len(raw) <= MAX_FILE else None
 
 
+def _lamp(ob, matrix) -> dict:
+    """One lamp as the view draws it. ``power``: watts, or a sun's strength, times its color."""
+    lamp = ob.data
+    power = lamp.energy * 2.0 ** getattr(lamp, "exposure", 0.0)
+    color = list(lamp.color)
+    if getattr(lamp, "use_temperature", False):
+        color = [a * b for a, b in zip(color, lamp.temperature_color)]
+    if getattr(lamp, "use_nodes", False) and lamp.node_tree:
+        node = next((n for n in lamp.node_tree.nodes if n.type == "EMISSION"), None)
+        if node:
+            power *= node.inputs["Strength"].default_value
+            color = [a * b for a, b in zip(color, node.inputs["Color"].default_value)]
+    out = {
+        "id": ob.name, "type": lamp.type, "power": [round(power * c, 6) for c in color],
+        "matrix": [round(v, 6) for col in matrix.col for v in col],
+        "diffuse": lamp.diffuse_factor, "shine": lamp.specular_factor, "shadow": lamp.use_shadow,
+        "even": getattr(lamp, "normalize", True),
+    }
+    if lamp.type != "SUN":  # EEVEE fades a lamp out by here: the square of the distance
+        weakest = max(getattr(bpy.context.scene.eevee, "light_threshold", 0.01), 1e-6)
+        out["reach"] = (lamp.cutoff_distance ** 2 if getattr(lamp, "use_custom_distance", False)
+                        else round(max(map(abs, out["power"])) * max(lamp.diffuse_factor, lamp.specular_factor) / 100 / weakest, 4))
+    if lamp.type == "AREA":
+        square = lamp.shape in {"SQUARE", "DISK"}
+        out.update(round=lamp.shape in {"DISK", "ELLIPSE"}, size=[lamp.size, lamp.size if square else lamp.size_y])
+    elif lamp.type == "SUN":
+        out["angle"] = lamp.angle
+    else:
+        out["radius"] = lamp.shadow_soft_size
+        if lamp.type == "SPOT":
+            out.update(cone=lamp.spot_size, blend=lamp.spot_blend)
+    return out
+
+
+def _rays(eevee):
+    """How EEVEE traces reflections in this scene, or None when that is off."""
+    if not getattr(eevee, "use_raytracing", False):
+        return None
+    return {"thick": round(getattr(getattr(eevee, "ray_tracing_options", None), "screen_trace_thickness", 0.2), 4)}
+
+
+def _halves(img):
+    """(half floats, width, height) of a picture with real light values, at most 2048 wide."""
+    w, h = img.size
+    a = np.empty(w * h * img.channels, dtype=np.float32)
+    img.pixels.foreach_get(a)
+    a = a.reshape(h, w, img.channels)
+    step = -(-max(w, h) // 2048)
+    if step > 1:
+        h, w = h // step, w // step
+        a = a[:h * step, :w * step].reshape(h, step, w, step, -1).mean(axis=(1, 3))
+    out = np.ones((h, w, 4), dtype=np.float16)
+    out[..., :3] = np.nan_to_num(a[..., :3] if a.shape[2] >= 3 else a[..., :1]).clip(0, 65000)
+    if a.shape[2] == 4:
+        out[..., 3] = a[..., 3]
+    return out.tobytes(), w, h
+
+
 def _png(img) -> bytes:
     w, h = img.size
     a = np.empty(w * h * img.channels, dtype=np.float32)
@@ -388,12 +464,12 @@ class _Graph:
                 p[name] = value if isinstance(value, (str, bool, int, float)) else list(value)
         kind = node.type
         bare = not any(i["k"] == "Vector" and "n" in i for i in inputs)
-        if kind == "TEX_IMAGE":
+        if kind in {"TEX_IMAGE", "TEX_ENVIRONMENT"}:
             key = self.capture.image(node.image) if node.image else None
             if key:
                 p["image"] = key
                 self.images.add(key)
-            if bare:
+            if bare and kind == "TEX_IMAGE":
                 self.needs.add(("uv", ""))
         elif kind in {"UVMAP", "NORMAL_MAP", "TANGENT"}:
             self.needs.add(("uv", node.uv_map))

@@ -18,6 +18,7 @@
   var HEADLESS_POLL_MS = 700; // reading a headless run's files never holds Blender up
   var TEAM_MS = 3000; // how often an open view asks who works on the build
   var FIND_MS = 6000; // how often a working chat is checked for a headless run
+  var PARK_MS = 30 * 1000; // an open view nobody can see gives its memory back after this
   var GAP = 10;
   var base = ((document.currentScript && document.currentScript.src) || "").replace(/boot\.js.*$/, "");
   var version = ((document.currentScript && document.currentScript.src) || "").replace(/^[^?]*/, "");
@@ -33,6 +34,7 @@
   var placeTimer = 0, pollTimer = 0, polling = false, session = 0;
   var since = "", dirty = true, offline = false;
   var working = []; // [{id, name, part}]: which agent is on which part, from the view
+  var away = 0, parked = null; // since when nobody sees the view; where the person was when it was put away
   var teamTimer = 0, active = 0; // active: how many agents work on it, also without a part yet
 
   // ------------------------------------------------------------------ helpers
@@ -136,6 +138,7 @@
     root.hidden = false;
     dock.hidden = here;
     panel.hidden = !here;
+    if (here && parked) mount(openFor, true);
     if (!here) {
       dock.style.right = Math.round(window.innerWidth - area.right + pad) + "px";
       dock.style.bottom = Math.round(window.innerHeight - area.top + GAP) + "px";
@@ -311,6 +314,23 @@
     closeView();
     openFor = id;
     open = true;
+    parked = null;
+    mount(id, quiet);
+  }
+
+  /** The view is open but out of sight: its scene leaves the memory until it is looked at again. */
+  function park() {
+    parked = { spot: view.spot() };
+    session += 1;
+    clearTimeout(teamTimer);
+    view.dispose();
+    view = null;
+  }
+
+  function mount(id, quiet) {
+    var back = parked && parked.spot;
+    parked = null;
+    away = 0;
     session += 1;
     var mine = session;
     since = "";
@@ -336,6 +356,7 @@
         onSend: function (out) { return sendNotes(out, (chats[id] && chats[id].item) || ""); },
       });
       recolor();
+      view.goBack(back);
       if (!quiet) view.focus(); // opened by itself: the person may be typing
       poll(0);
       askTeam();
@@ -412,6 +433,7 @@
     if (!open) return;
     if (big) setBig(false);
     open = false;
+    parked = null;
     session += 1;
     clearTimeout(pollTimer);
     clearTimeout(teamTimer);
@@ -439,7 +461,12 @@
   function ask() {
     if (!view || polling) return;
     var chat = openFor, row = chats[chat], headless = Boolean(row && row.source === "headless");
-    if (document.hidden || !here || (!headless && workingNow())) return poll(500);
+    if (document.hidden || !here) {
+      away = away || Date.now();
+      return Date.now() - away > PARK_MS ? park() : poll(500);
+    }
+    away = 0;
+    if (!headless && workingNow()) return poll(500);
     var mine = session, from = (headless ? "headless:" : "open:") + (headless ? chat : "");
     if (from !== shown) {
       shown = from;
@@ -515,9 +542,9 @@
   function askTeam() {
     clearTimeout(teamTimer);
     if (!view) return;
-    var away = document.hidden || !here, mine = session;
-    teamTimer = setTimeout(askTeam, away ? 500 : TEAM_MS);
-    if (away) return;
+    var unseen = document.hidden || !here, mine = session;
+    teamTimer = setTimeout(askTeam, unseen ? 500 : TEAM_MS);
+    if (unseen) return;
     whoWorks().then(function (now) {
       return rpc("live_team", { chat: openFor, running: now.running }).then(function (out) {
         if (mine !== session || !view || !out || !out.ok) return;

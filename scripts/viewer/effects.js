@@ -5,6 +5,7 @@
  * plain shared mesh and materials, and glows in the color of the agent who made the part.
  */
 import * as THREE from "three";
+import { lampUniforms } from "./lamps.js";
 
 const BUILD_MS = 1200;
 const MOVE_MS = 650;
@@ -13,7 +14,10 @@ const MAX_AT_ONCE = 250; // more parts than this simply appear: each effect cost
 const MAX_WIRE_TRIS = 60_000;
 
 const ease = (t) => (t < 0.5 ? 4 * t ** 3 : 1 - (2 - 2 * t) ** 3 / 2);
-const NEW = 0, OLD = 1, WIRE = 2;
+const NEW = 0, OLD = 1, WIRE = 2, WORK = 3;
+/** The shimmer is drawn over the finished picture (look.js), so it never has the whole model drawn again. */
+export const OVER = 2;
+export const overUniforms = { fxDepth: { value: null }, fxReach: { value: new THREE.Vector2(1, 2) } };
 
 const HEAD = /* glsl */ `
   varying vec3 vFx;
@@ -30,12 +34,20 @@ const CUT = {
   [NEW]: "if (fxPassed() < 0.0) discard;",
   [OLD]: "if (fxPassed() > 0.0) discard;",
   [WIRE]: "if (fxPassed() > 0.0 || fxPassed() < -0.35) discard;",
+  [WORK]: `if (fxPassed() > 0.0 || fxPassed() < -0.35) discard;
+    if (fxAway(gl_FragCoord.z) > fxAway(texelFetch(fxDepth, ivec2(gl_FragCoord.xy), 0).r) * 1.004) discard;`,
 };
 const SHINE = {
   [NEW]: "outgoingLight += fxGlow * 2.2 * exp(-max(fxPassed(), 0.0) * 22.0);",
   [OLD]: "outgoingLight += fxGlow * 1.2 * exp(min(fxPassed(), 0.0) * 22.0);",
   [WIRE]: "outgoingLight = fxGlow; diffuseColor.a *= 1.0 + fxPassed() / 0.35;",
 };
+SHINE[WORK] = SHINE[WIRE];
+const AWAY = /* glsl */ `
+  uniform highp sampler2D fxDepth;
+  uniform vec2 fxReach;
+  float fxAway(float d) { return fxReach.x * fxReach.y / (fxReach.y - d * (fxReach.y - fxReach.x)); }
+`;
 
 /** ``simple(material)``: a cheaper stand-in to play an effect with, so none waits for a shader. */
 export function createBuildEffects(scene, world, accent, simple) {
@@ -55,12 +67,12 @@ export function createBuildEffects(scene, world, accent, simple) {
   function sweeping(material, uniforms, mode) {
     const m = simple(material).clone();
     m.onBeforeCompile = (s) => {
-      Object.assign(s.uniforms, uniforms);
+      Object.assign(s.uniforms, uniforms, mode === WORK ? overUniforms : lampUniforms);
       s.vertexShader = s.vertexShader
         .replace("#include <common>", "#include <common>\nvarying vec3 vFx;")
         .replace("#include <project_vertex>", "#include <project_vertex>\nvFx = (modelMatrix * vec4(transformed, 1.0)).xyz;");
       s.fragmentShader = s.fragmentShader
-        .replace("#include <common>", `#include <common>\n${HEAD}`)
+        .replace("#include <common>", `#include <common>\n${HEAD}${mode === WORK ? AWAY : ""}`)
         .replace("#include <clipping_planes_fragment>", `#include <clipping_planes_fragment>\n${CUT[mode]}`)
         .replace("#include <opaque_fragment>", `${SHINE[mode]}\n#include <opaque_fragment>`);
     };
@@ -182,10 +194,11 @@ export function createBuildEffects(scene, world, accent, simple) {
       if (node.geometry.index.count / 3 > MAX_WIRE_TRIS) return;
       const { uniforms } = edge(node);
       const base = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.4, depthWrite: false });
-      const band = sweeping(base, uniforms, WIRE);
+      const band = sweeping(base, uniforms, WORK);
       base.dispose();
       fx = { node: null, on: node, uniforms, extras: [], clones: [band], at: now };
       extra(fx, new THREE.Mesh(node.geometry, band), node);
+      fx.extras[0].layers.set(OVER);
       shimmers.set(id, fx);
     }
     fx.uniforms.fxEdge.value = -0.2 + (((now - fx.at) / WORK_MS) % 1) * 1.75;
@@ -277,7 +290,7 @@ export function createBuildEffects(scene, world, accent, simple) {
           for (const mode of [NEW, OLD]) add(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, map, transparent }), mode);
         }
       }
-      add(new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, depthWrite: false }), WIRE);
+      for (const mode of [WIRE, WORK]) add(new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, depthWrite: false }), mode);
       own.push(sparks(uniforms, 1));
       group.add(new THREE.Points(shape, own.at(-1)));
       return { group, done() { shape.dispose(); blank.dispose(); for (const m of own) retire(m, true); } };

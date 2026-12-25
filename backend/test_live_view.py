@@ -200,6 +200,33 @@ def test_agents_on_one_item_become_one_scene(tmp_path: Path) -> None:
     assert [(o["id"], o["by"]) for o in lv.together(crew)["objects"]] == [("Cube", "a#0")]
 
 
+def _lamp(name: str = "Key", power: float = 400.0, at: tuple = (1.0, 2.0, 3.0)) -> dict:
+    return {"id": name, "type": "POINT", "power": [power] * 3, "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, *at, 1]}
+
+
+def test_the_scene_is_lit_by_the_newest_run_that_lit_it() -> None:
+    starter = _lamp("Light", 1000.0, (4.076245, 1.005454, 5.903862))
+    gray = {"color": [0.05] * 3, "graph": {"nodes": [{"t": "BACKGROUND"}]}}
+    sky = {"color": [0.05] * 3, "graph": {"nodes": [{"t": "TEX_SKY"}, {"t": "BACKGROUND"}]}}
+    assert lv.lighting([{"lamps": [starter], "world": gray}, {}])["lamps"] == [], "Blender's own lamp and gray are nobody's light"
+    studio = {"lamps": [starter, _lamp()], "world": gray, "rays": {"thick": 0.2}, "view": {"exposure": 1}}
+    out = lv.lighting([{"lamps": [starter], "world": gray}, studio, {"lamps": [_lamp("Old")]}])
+    assert [x["id"] for x in out["lamps"]] == ["Key"] and out["world"] == gray and out["rays"] and out["view"] == {"exposure": 1}
+    assert lv.lighting([{"lamps": [], "world": sky}])["world"] == sky, "a world alone lights it too"
+    assert [x["id"] for x in lv.lighting([{"lamps": [{**starter, "power": [900.0] * 3}]}])["lamps"]] == ["Light"], "touched: somebody's"
+
+
+def test_a_crews_scene_brings_its_light_and_the_worlds_picture(tmp_path: Path) -> None:
+    _run(tmp_path, f"{int(time.time() * 1000)}-1", {"tub": "t"}, at=time.time())
+    (path,) = (tmp_path / "runs").glob("*.json")
+    world = {"color": [0, 0, 0], "graph": {"nodes": [{}, {}]}, "images": ["img:sky"]}
+    path.write_text(json.dumps({**json.loads(path.read_text()), "lamps": [_lamp()], "world": world, "rays": None}))
+    about = json.dumps({"w": 1, "h": 1, "srgb": False, "file": True, "half": True}).encode()
+    (tmp_path / "blobs" / lv._blob_name("img:sky")).write_bytes(struct.pack("<I", len(about)) + about + bytes(8))
+    out = lv.feed(tmp_path)
+    assert out["lamps"][0]["id"] == "Key" and out["world"] == world and out["images"]["img:sky"]["half"]
+
+
 def test_one_agents_parallel_runs_show_together_and_old_ones_do_not(tmp_path: Path) -> None:
     now = time.time()
     _run(tmp_path, f"{int((now - 900) * 1000)}-1", {"old": "o"}, at=now - 600, script="old.py", done=True)
@@ -414,6 +441,28 @@ try:
     graph = full["materials"]["Tex"]["graph"]
     base = next(i for i in graph["nodes"][graph["surface"]["n"]]["i"] if i["k"] == "Base Color")
     assert graph["nodes"][base["n"]]["t"] == "TEX_IMAGE" and full["materials"]["Tex"]["images"] == [graph["nodes"][base["n"]]["p"]["image"]]
+
+    # The scene's own light: a lamp of each kind, and a world of nodes with real light values.
+    assert not full["lamps"] and full["world"] is None, "nobody lit it yet"
+    for kind in ("AREA", "SPOT", "SUN", "POINT"):
+        lamp = bpy.data.lights.new(kind, kind); lamp.energy, lamp.color = 50, (1, 0.5, 0.25)
+        ob = bpy.data.objects.new(kind, lamp); ob.location = (0, 0, 4); bpy.context.collection.objects.link(ob)
+    bpy.data.lights["AREA"].shape, bpy.data.lights["AREA"].size, bpy.data.lights["AREA"].size_y = "RECTANGLE", 3, 1
+    dark = bpy.data.objects.new("Off", lamp); bpy.context.collection.objects.link(dark); dark.hide_set(True)
+    sky = bpy.data.images.new("Sky", 8, 4, float_buffer=True); sky.pixels[:] = [7.0] * (8 * 4 * 4)
+    world = bpy.data.worlds.new("W"); world.use_nodes = True; bpy.context.scene.world = world
+    env = world.node_tree.nodes.new("ShaderNodeTexEnvironment"); env.image = sky
+    ground = next(n for n in world.node_tree.nodes if n.type == "BACKGROUND")
+    world.node_tree.links.new(env.outputs[0], ground.inputs["Color"]); bpy.context.scene.eevee.use_raytracing = True
+    bpy.context.view_layer.update()
+    lit = shot(); lamps = {x["id"]: x for x in lit["lamps"]}
+    assert set(lamps) == {"AREA", "SPOT", "SUN", "POINT"}, lamps
+    assert lamps["AREA"]["size"] == [3, 1] and lamps["AREA"]["power"] == [50, 25, 12.5] and lamps["AREA"]["matrix"][14] == 4
+    assert abs(lamps["AREA"]["reach"] - 50) < 1e-3 and "reach" not in lamps["SUN"] and lamps["SPOT"]["cone"] and lit["rays"]["thick"] > 0
+    (key,) = lit["world"]["images"]
+    assert [n["t"] for n in lit["world"]["graph"]["nodes"]] == ["TEX_ENVIRONMENT", "BACKGROUND"] and lit["images"][key]["half"]
+    import numpy as np
+    assert np.frombuffer(lv.base64.b64decode(lit["images"][key]["data"]), dtype=np.float16)[0] == 7, "brighter than a screen"
 
     # A node inside a group, behind a reroute, with a muted node in between.
     group = bpy.data.node_groups.new("G", "ShaderNodeTree")

@@ -4,6 +4,7 @@
  * uniforms, so materials with the same nodes share one compiled program.
  */
 import * as THREE from "three";
+import { lampUniforms } from "./lamps.js";
 import { LIB } from "./nodes.glsl.js";
 
 const TYPE = { VALUE: "float", INT: "float", BOOLEAN: "float", RGBA: "vec3", VECTOR: "vec3", ROTATION: "vec3", SHADER: "Sh" };
@@ -33,7 +34,7 @@ const VECTOR_MATH = {
 };
 const VECTOR_VALUE = { DOT_PRODUCT: "dot(a,b)", LENGTH: "length(a)", DISTANCE: "distance(a,b)" };
 
-function compile(graph, texture) {
+export function compile(graph, texture) {
   const uniforms = {}, layers = new Set(), code = [], uses = new Set(), unknown = new Set();
   const used = new Set(); // "3.Color": the outputs somebody reads
   const see = (ref) => { if (ref && "n" in ref) used.add(`${ref.n}.${ref.s}`); };
@@ -133,6 +134,7 @@ function compile(graph, texture) {
         say(`Sh ${n}_BSDF = sh_new(N); ${n}_BSDF.alpha = 1.0 - clamp(bw(${get("Color", "vec3", "vec3(1.0)")}), 0.0, 1.0);`);
       },
       EMISSION() { say(`Sh ${n}_Emission = sh_new(N); ${n}_Emission.emit = ${get("Color", "vec3", "vec3(1.0)")} * ${get("Strength", "float", "1.0")};`); },
+      BACKGROUND() { say(`Sh ${n}_Background = sh_new(N); ${n}_Background.emit = ${get("Color", "vec3", "vec3(0.8)")} * ${get("Strength", "float", "1.0")};`); },
       HOLDOUT() { say(`Sh ${n}_Holdout = sh_new(N);`); },
       MIX_SHADER() { out("Shader", "Sh", `sh_mix(${get(1, "Sh")}, ${get(2, "Sh")}, ${get(0, "float", "0.5")})`); },
       ADD_SHADER() { out("Shader", "Sh", `sh_add(${get(0, "Sh")}, ${get(1, "Sh")})`); },
@@ -260,7 +262,8 @@ function compile(graph, texture) {
         out("View Distance", "float", "length(vViewPosition)");
       },
       LIGHT_PATH() {
-        for (const name of ["Is Camera Ray", "Ray Length"]) out(name, "float", "1.0");
+        out("Is Camera Ray", "float", "float(cameraRay > 0.5)");
+        out("Ray Length", "float", "1.0");
         for (const o of used) if (o.startsWith(`${id}.`) && !/Is Camera Ray|Ray Length/.test(o)) out(o.slice(`${id}.`.length), "float", "0.0");
       },
       MAPPING() {
@@ -319,6 +322,12 @@ function compile(graph, texture) {
         if (p.extension === "CLIP") say(`{ vec2 u = ${v}.xy; if (u != clamp(u, 0.0, 1.0)) ${n}_t = vec4(0.0); }`);
         out("Color", "vec3", `${n}_t.rgb`);
         out("Alpha", "float", `${n}_t.a`);
+      },
+      TEX_ENVIRONMENT() {
+        const map = p.image && texture(p.image, THREE.RepeatWrapping, p.interpolation === "Closest");
+        if (!map) return out("Color", "vec3", "vec3(1.0, 0.0, 1.0)");
+        const d = `normalize(${get("Vector", "vec3", "P")})`;
+        out("Color", "vec3", `textureLod(${uniform("sampler2D", map)}, ${p.projection === "MIRROR_BALL" ? `mirror_ball(${d})` : `equirect(${d})`}, 0.0).rgb`);
       },
       TEX_NOISE() {
         const at = `${n}_p`, args = `${get("Detail", "float", "2.0")}, ${get("Roughness", "float", "0.5")}, ${get("Lacunarity", "float", "2.0")}, ${p.normalize !== false}`;
@@ -434,7 +443,9 @@ function compile(graph, texture) {
 }
 
 const word = (name) => name.replace(/[^A-Za-z0-9]+/g, "_");
-const width = (name) => (name.startsWith("l_uv") ? "vec2" : name.startsWith("l_gen") ? "vec3" : "vec4");
+export const width = (name) => (name.startsWith("l_uv") ? "vec2" : name.startsWith("l_gen") ? "vec3" : "vec4");
+
+export const declared = (uniforms) => Object.entries(uniforms).map(([name, u]) => (u.type.endsWith("]") ? `uniform float ${name}[33];` : `uniform ${u.type} ${name};`)).join("\n");
 
 /** The surroundings' soft light: Blender keeps only how bright it is and from which side (4 colors). */
 export const softLight = { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) };
@@ -451,13 +462,13 @@ export function graphMaterial(json, texture) {
     clearcoat: uses.has("coat") ? 1 : 0, sheen: uses.has("sheen") ? 1 : 0,
     forceSinglePass: Boolean(json.blend), // both sides in the order of the faces, as Blender draws "Blended"
   });
-  const declare = Object.entries(uniforms).map(([name, u]) => (u.type.endsWith("]") ? `uniform float ${name}[33];` : `uniform ${u.type} ${name};`)).join("\n");
+  const declare = declared(uniforms);
   const varyings = [...layers.map((l) => `varying ${width(l)} v${l};`), "varying vec3 vObj, vObjN, vWorld3, vLoc;", "varying mat3 vTurn;"].join("\n");
   const key = `${uses.size ? [...uses].sort() : ""}|${layers}|${declare}|${body}`;
   m.userData.graph = { unknown };
   const hook = (s) => {
     for (const [name, u] of Object.entries(uniforms)) s.uniforms[name] = u;
-    Object.assign(s.uniforms, { softLight, hasSoftLight });
+    Object.assign(s.uniforms, { softLight, hasSoftLight }, lampUniforms);
     s.vertexShader = s.vertexShader
       .replace("#include <common>", `#include <common>\n${layers.map((l) => `attribute ${width(l)} ${l};`).join("\n")}\n${varyings}`)
       .replace("#include <project_vertex>", `#include <project_vertex>
@@ -470,7 +481,8 @@ export function graphMaterial(json, texture) {
         vec3 toB(vec3 v) { return vec3(v.x, -v.z, v.y); }
         vec3 fromB(vec3 v) { return vec3(v.x, v.z, -v.y); }
         uniform vec3 softLight[4];
-        uniform float hasSoftLight;`)
+        uniform float hasSoftLight;
+        const float cameraRay = 1.0;`)
       .replace("void main() {", `
         vec3 toWorld(vec3 v) { return toB(vTurn * v); }
         vec3 softly(vec3 other, vec3 n) {
@@ -496,7 +508,7 @@ export function graphMaterial(json, texture) {
       .replace("#include <lights_fragment_maps>", THREE.ShaderChunk.lights_fragment_maps
         .replace("getIBLIrradiance( geometryNormal )", "softly( getIBLIrradiance( geometryNormal ), toB( ( vec4( geometryNormal, 0.0 ) * viewMatrix ).xyz ) )"))
       .replace("#include <envmap_physical_pars_fragment>", // Blender blurs the reflections of shiny things less than three.js does (measured on metal balls).
-        THREE.ShaderChunk.envmap_physical_pars_fragment.replaceAll("roughnessToMip( roughness )", "roughnessToMip( roughness * mix( 0.68, 1.0, smoothstep( 0.2, 0.7, roughness ) ) )"))
+        THREE.ShaderChunk.envmap_physical_pars_fragment.replaceAll("roughnessToMip( roughness )", "roughnessToMip( roughness * mix( 0.92, 1.0 + 0.1 * rayOn, smoothstep( 0.15, 0.6, roughness ) ) )"))
       .replace("#include <transmission_fragment>", uses.has("glass") ? `
         #ifdef ENVMAP_TYPE_PMREM
         { // Light bends into the glass and out again, as through a ball; what it meets is the surroundings.
@@ -512,7 +524,7 @@ export function graphMaterial(json, texture) {
       .replace("#include <lights_physical_fragment>", THREE.ShaderChunk.lights_physical_fragment
         .replace("material.clearcoatF0 = vec3( 0.04 );", "material.clearcoatF0 = vec3( pow2( ( sf.coatIor - 1.0 ) / ( sf.coatIor + 1.0 ) ) );")
         .replace("max( material.clearcoatRoughness, 0.045 )", "max( material.clearcoatRoughness, 0.01 )")
-        .replace("max( roughnessFactor, 0.0525 )", "max( roughnessFactor, 0.01 )"));
+        .replace("max( roughnessFactor, 0.045 )", "max( roughnessFactor, 0.01 )"));
   };
   m.onBeforeCompile = hook;
   m.customProgramCacheKey = () => key;

@@ -130,6 +130,8 @@ def _for_view(key: str, about: dict[str, Any], body: memoryview) -> dict[str, An
 
 
 def _reply(head: dict[str, Any], blobs: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    if "lamps" in head:
+        head = {**head, "world": None, **lighting([head])}
     return {
         "ok": True, "same": False, "ms": 0, **{k: v for k, v in head.items() if k != "blobs"},
         "meshes": {k: v for k, v in blobs.items() if k.startswith("mesh:")},
@@ -342,6 +344,27 @@ def is_starter(o: dict[str, Any]) -> bool:
     return o["id"] == "Cube" and o["materials"] == ["Material"] and o["matrix"] == [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
 
 
+def is_starter_lamp(lamp: dict[str, Any]) -> bool:
+    """The lamp every new Blender scene has, untouched."""
+    return lamp["id"] == "Light" and lamp["type"] == "POINT" and lamp["power"] == [1000.0] * 3 and [round(v, 2) for v in lamp["matrix"][12:15]] == [4.08, 1.01, 5.9]
+
+
+def _lit(head: dict[str, Any]) -> bool:
+    """Somebody lit this scene: a lamp, or a world that is more than one plain color."""
+    if any(not is_starter_lamp(x) for x in head.get("lamps") or ()):
+        return True
+    return len(((head.get("world") or {}).get("graph") or {}).get("nodes") or ()) > 1
+
+
+def lighting(heads: list[dict[str, Any]]) -> dict[str, Any]:
+    """The lamps and world of the newest run that lit its scene. One run's only: two agents who both
+    built the studio would light it twice."""
+    lit = next((h for h in heads if _lit(h)), None)
+    if lit is None:
+        return {"lamps": [], "world": None, "rays": None}
+    return {"lamps": [x for x in lit["lamps"] if not is_starter_lamp(x)], "world": lit.get("world"), "rays": lit.get("rays"), "view": lit.get("view")}
+
+
 def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """One scene from several (newest first). A part two runs hold under one name, with the same
     shape or in the same place, is one part: the newest version, credited to whoever had that shape
@@ -414,9 +437,10 @@ def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: 
             return {"ok": True, "same": True, **state}
         objects, materials = _merge(runs)
         head = {k: v for k, v in runs[0]["head"].items() if k in ("file", "scene", "skipped", "script", "view")}
+        head.update({k: v for k, v in lighting([r["head"] for r in runs]).items() if v is not None})
         have = set(known or [])
         want = dict.fromkeys([o["mesh"] for o in objects] + [
-            key for m in materials.values() for key in m.get("images", [m["image"]] if "image" in m else [])])
+            key for m in [*materials.values(), head.get("world") or {}] for key in m.get("images", [m["image"]] if "image" in m else [])])
         blobs: dict[str, dict[str, Any]] = {}
         used = pending = 0
         for key in want:

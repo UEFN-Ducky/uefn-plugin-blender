@@ -11,6 +11,7 @@
   var waiting = {}, asked = 0;
   var state = { online: false, runs: [], files: [] };
   var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
+  var PARK_MS = 30 * 1000, away = 0, parked = null; // a hidden tab gives its scene's memory back, and keeps the person's place
   var view = null, since = "", polling = false, timer = 0, listTimer = 0, drawn = {}, working = [];
   var FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   var FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>';
@@ -133,6 +134,7 @@
     chosen = chosen || byPerson;
     if (key === pick) return;
     pick = key;
+    parked = null;
     since = "";
     fail(null);
     start();
@@ -143,6 +145,7 @@
     clearTimeout(listTimer);
     listTimer = setTimeout(look, 3000);
     if (hidden()) return;
+    if (parked) start();
     rpc("studio", {}).then(function (out) {
       state = out;
       var live = state.runs.find(function (r) { return r.running; });
@@ -190,8 +193,10 @@
 
   /** A fresh view for every pick: its own camera, and the parts build themselves again. */
   function start() {
+    var back = parked && parked.spot;
     if (view) view.dispose();
-    view = null;
+    view = parked = null;
+    away = 0;
     working = [];
     note("Loading the scene");
     var from = pick;
@@ -211,6 +216,7 @@
       return note("This PC can't show 3D here", err.message);
     }
     recolor();
+    view.goBack(back);
     parts();
     poll(0);
   }
@@ -243,7 +249,16 @@
 
   function ask() {
     if (!view || polling) return;
-    if (hidden()) return poll(600);
+    if (hidden()) {
+      away = away || Date.now();
+      if (Date.now() - away < PARK_MS) return poll(600);
+      parked = { spot: view.spot() }; // nobody sees the tab: its scene leaves the memory
+      view.dispose();
+      view = null;
+      since = "";
+      return;
+    }
+    away = 0;
     var mine = view, r = pick !== OPEN;
     polling = true;
     rpc("live_view", { known: view.known(), since: since, source: r ? "headless" : "open", chat: r ? pick.slice(4) : "" }).then(function (out) {

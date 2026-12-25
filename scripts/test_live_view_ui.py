@@ -747,6 +747,69 @@ def test_blenders_nodes_become_the_shader_and_the_light_can_be_picked(page) -> N
     assert page.locator(".dbl-lights").is_hidden()
 
 
+def _middle(page, spot: str = "c.width / 2, c.height / 2") -> list[int]:
+    """The color on the canvas at a spot (red, green, blue)."""
+    shot = base64.b64encode(page.locator(".dbl-stage canvas").screenshot()).decode()
+    return page.evaluate("""async ([b64, spot]) => { const i = new Image(); i.src = "data:image/png;base64," + b64; await i.decode();
+        const c = new OffscreenCanvas(i.width, i.height), g = c.getContext("2d"); g.drawImage(i, 0, 0);
+        const [x, y] = new Function("c", "return [" + spot + "]")(c); return [...g.getImageData(x, y, 1, 1).data].slice(0, 3); }""", [shot, spot])
+
+
+def test_the_scenes_own_lamps_and_world_light_it(page) -> None:
+    snap = _graph_snapshot()
+    world = {"color": [0, 0, 0], "images": [], "graph": {"surface": {"n": 1, "s": "Background", "t": "SHADER"}, "nodes": [
+        {"t": "TEX_COORD", "p": {}, "i": []},
+        {"t": "BACKGROUND", "p": {}, "i": [{"k": "Color", "v": [0, 0, 0.5, 1], "t": "RGBA"}, {"k": "Strength", "v": 1.0, "t": "VALUE"}]}]}}
+    lamp = {"id": "Key", "type": "AREA", "power": [4000, 4000, 4000], "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 6, 1], "round": False,
+            "size": [3, 3], "diffuse": 1, "shine": 1, "shadow": True, "even": True, "reach": 4000}
+    snap |= {"lamps": [lamp], "world": world, "rays": {"thick": 0.2}}
+    _open(page, snap)
+    page.wait_for_function("window.__view.stats().exact === 1 && window.__view.stats().owed === 0 && window.__view.stats().light === 'scene'", timeout=60000)
+    page.evaluate("window.__view.camera([0, 5, 0.01], [0, 0, 0])")
+    page.wait_for_timeout(1500)
+    lit, back = _middle(page), _middle(page, "3, 3")
+    assert back[2] > 90 and max(back[:2]) < back[2] / 2, back  # the world's blue instead of the gray grid
+    assert lit[1] > 150, lit
+    page.evaluate("s => { s.rev = '1:2'; s.lamps[0].power = [1, 1, 1]; window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", snap)
+    page.evaluate("activity('done')")
+    page.wait_for_timeout(3000)
+    assert _middle(page)[1] < lit[1] - 40, "the lamp was turned down"
+    page.click(".dbl-lamp")
+    row = page.locator(".dbl-lights button", has_text="Scene")
+    assert row.get_attribute("aria-checked") == "true"
+    page.locator(".dbl-lights button", has_text="Studio").click()
+    page.wait_for_function("window.__view.stats().light === 'studio'")
+    page.wait_for_timeout(1000)
+    assert max(_middle(page, "3, 3")) - min(_middle(page, "3, 3")) < 25, "gray again"
+    page.click(".dbl-lamp")
+    row.click()
+    page.wait_for_function("window.__view.stats().light === 'scene'")
+
+
+def test_a_view_nobody_sees_gives_its_memory_back_and_returns_to_the_same_place(page) -> None:
+    _open(page, cube_snapshot())
+    page.click(".dbl-lamp")
+    assert page.locator(".dbl-lights button", has_text="Scene").count() == 1 and page.locator(".dbl-lights button", has_text="Scene").is_hidden(), "no light of its own"
+    page.click(".dbl-lamp")
+    page.focus(".dbl-stage canvas")
+    page.keyboard.down("w")
+    page.wait_for_timeout(300)
+    page.keyboard.up("w")
+    before = _camera(page)
+    pane = "document.querySelector('.chat-pane-root').classList"
+    page.evaluate(f"{pane}.add('chat-pane-root--hidden')")
+    page.wait_for_timeout(1200)
+    assert page.locator(".dbl-stage canvas").count() == 1, "a short look at another chat costs nothing"
+    page.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
+    page.wait_for_function("!document.querySelector('.dbl-stage canvas')")
+    asked = page.evaluate("window.__calls.length")
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.__calls.length") == asked, "and it asks for nothing"
+    page.evaluate(f"{pane}.remove('chat-pane-root--hidden')")
+    page.wait_for_function("document.querySelector('.dbl-stage canvas') && window.__view.stats().objects === 1")
+    assert _camera(page) == pytest.approx(before, abs=1e-6)
+
+
 def _prefs(page, **prefs) -> None:
     page.evaluate("""p => { const call = window.__duckyPluginHost.forPlugin().call;
         window.__duckyPluginHost = {forPlugin: () => ({call, prefs: {get: () => p}})}; }""", prefs)
