@@ -22,8 +22,8 @@ def test_host_port_are_locked() -> None:
 def test_plugin_json_has_no_host_port_settings() -> None:
     spec = json.loads((ROOT / "plugin.json").read_text(encoding="utf-8"))
     contrib = spec.get("contributes") or {}
-    assert "settings.tabs" not in contrib
-    assert "settings.sections" not in contrib
+    settings = json.dumps([contrib["settings.tabs"], contrib["settings.sections"]]).lower()
+    assert "host" not in settings and "port" not in settings.replace("export", "")
     blob = json.dumps(contrib)
     assert '"id": "host"' not in blob
     assert '"id": "port"' not in blob

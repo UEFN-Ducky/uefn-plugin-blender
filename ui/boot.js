@@ -40,6 +40,14 @@
     return Promise.reject(new Error("Update UEFN Ducky to use the live view"));
   }
 
+  /** The plugin's own settings (Settings, Installed, Blender). */
+  function setting(id, fallback) {
+    try {
+      var v = window.__duckyPluginHost.forPlugin(PID).prefs.get()[id];
+      return typeof v === "boolean" ? v : fallback;
+    } catch (e) { return fallback; }
+  }
+
   function el(tag, cls, text) {
     var n = document.createElement(tag);
     if (cls) n.className = cls;
@@ -90,7 +98,7 @@
 
   function place() {
     var last = chats[current()];
-    var wanted = open || (last && (last.running || Date.now() - last.at < RECENT_MS));
+    var wanted = open || (setting("live_button", true) && last && (last.running || Date.now() - last.at < RECENT_MS));
     if (!wanted) return hideAll();
     var pane = findPane();
     var box = pane && pane.querySelector(".chat-pane-input-area");
@@ -166,7 +174,7 @@
     pill.type = "button";
     pill.title = "Watch the agent build in Blender";
     pill.append(el("span", "dbl-dot"), el("span", "", "Watch in 3D"));
-    pill.onclick = openView;
+    pill.onclick = function () { openView(); };
 
     panel = el("section", "dbl-panel");
     panel.setAttribute("aria-label", "Blender live view");
@@ -185,7 +193,7 @@
       button("dbl-icon dbl-fit", "Show everything (F)", "M3 8V5a2 2 0 0 1 2-2h3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M8 21H5a2 2 0 0 1-2-2v-3M12 9v6M9 12h6", function () {
         if (view) { view.frameAll(); view.focus(); }
       }),
-      grow, button("dbl-icon dbl-close", "Close", "M18 6 6 18M6 6l12 12", closeView));
+      grow, button("dbl-icon dbl-close", "Close", "M18 6 6 18M6 6l12 12", dismiss));
 
     stage = el("div", "dbl-stage");
     note = el("div", "dbl-note");
@@ -206,7 +214,7 @@
       if (e.key !== "Escape") return;
       e.stopPropagation();
       if (big) setBig(false);
-      else closeView();
+      else dismiss();
     });
     root.append(pill, panel);
     document.body.appendChild(root);
@@ -263,7 +271,7 @@
     return loading;
   }
 
-  function openView() {
+  function openView(quiet) {
     if (open) return;
     open = true;
     session += 1;
@@ -279,7 +287,7 @@
         onSpeed: function (v) { speedLabel.textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
       });
       recolor();
-      view.focus();
+      if (!quiet) view.focus(); // opened by itself: the person may be typing
       poll(0);
     }).catch(function (err) {
       if (mine === session) paint(err.message || "This PC can't show 3D here");
@@ -288,6 +296,18 @@
 
   function recolor() {
     if (view) view.setColors({ line: cssColor("--muted"), highlight: cssColor("--accent") });
+  }
+
+  /** The person closed it: it doesn't open by itself for this chat again. */
+  function dismiss() {
+    var id = current();
+    if (id !== null) chats[id].dismissed = true;
+    closeView();
+  }
+
+  function openByItself(id) {
+    if (open || chats[id].dismissed || !setting("live_auto_open", false)) return;
+    if (chatOf(findPane()) === id) openView(true);
   }
 
   function closeView() {
@@ -388,6 +408,7 @@
     if (row.source === "headless") {
       row.running = !event.replayed; // the open view reads the run itself and corrects this
       show();
+      if (row.running) openByItself(id);
       return poll(0);
     }
     if (event.phase === "start") {
@@ -401,6 +422,7 @@
       poll(0);
     }
     show();
+    if (row.running) openByItself(id);
   }
 
   /** Headless runs announce nothing themselves. Asked only while a chat on screen works, so an

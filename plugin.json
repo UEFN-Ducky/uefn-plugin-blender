@@ -1,7 +1,7 @@
 {
   "id": "blender",
   "kind": "plugin",
-  "version": "1.0.47",
+  "version": "1.0.48",
   "label": "Blender",
   "description": "Requires Blender 5.1+ (4.x will not connect). Control Blender for 3D modeling and export to UEFN via the official Blender MCP add-on — installed and started automatically. Socket is fixed to localhost:9876.",
   "min_app_version": "1.2.357",
@@ -22,6 +22,27 @@
         "blender_get_python_api_docs"
       ]
     },
+    "ui.panels": [
+      { "id": "studio", "title": "Blender", "icon": "assets/icon.png", "entry": "ui/index.html" }
+    ],
+    "header.buttons": [
+      { "id": "studio", "title": "Blender", "icon": "assets/icon.png", "action": "panel:studio", "order": 55 }
+    ],
+    "settings.tabs": [
+      { "id": "Blender", "label": "Blender", "icon": "assets/icon.png", "ui": "panel:studio" }
+    ],
+    "settings.sections": [
+      {
+        "tab": "Blender",
+        "id": "live",
+        "title": "Live view",
+        "order": 10,
+        "properties": [
+          { "id": "live_button", "type": "boolean", "label": "Watch in 3D button above the chat while Blender is used", "default": true },
+          { "id": "live_auto_open", "type": "boolean", "label": "Open the 3D view by itself when a ducky starts building", "default": false }
+        ]
+      }
+    ],
     "shell.boot": [
       { "entry": "ui/boot.js" }
     ],

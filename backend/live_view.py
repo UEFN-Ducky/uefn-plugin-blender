@@ -153,7 +153,7 @@ def sandbox_roots() -> list[Path]:
     return roots
 
 
-def sandboxes(roots: list[Path], now: float | None = None) -> dict[str, Path]:
+def sandboxes(roots: list[Path], now: float | None = None, within: float = _RECENT_S) -> dict[str, Path]:
     """chat id -> its sandbox's local app data, for the sandboxes in use lately."""
     out: dict[str, Path] = {}
     now = time.time() if now is None else now
@@ -169,7 +169,7 @@ def sandboxes(roots: list[Path], now: float | None = None) -> dict[str, Path]:
         except (OSError, ValueError):
             continue
         local = folder / "appdata" / "Local"
-        if now - used < _RECENT_S and local.is_dir():
+        if now - used < within and local.is_dir():
             out[folder.name] = local
     return out
 

@@ -1,0 +1,82 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Blender</title>
+  <script src="../../_kit/ducky.js"></script>
+  <style>
+    body { height: 100vh; overflow: hidden; }
+    .side { width: 250px; }
+    .side + .dk-main { display: flex; flex-direction: column; overflow: hidden; }
+    .dk-sidebar__title:not(:first-child) { margin-top: 12px; }
+    .row { display: flex; align-items: center; gap: 2px; border-radius: var(--radius-sm); }
+    .row .dk-nav-item { flex: 1; min-width: 0; min-height: 42px; }
+    .row__text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+    .row__text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .row__text b { color: var(--fg); font-weight: 600; }
+    .row__text span { color: var(--muted); font-size: 11px; }
+    .row > .dk-btn { flex: none; opacity: 0; }
+    .row:hover > .dk-btn, .row:focus-within > .dk-btn { opacity: 1; }
+    .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
+    .dot.is-live { background: var(--green); animation: live 1.4s ease-in-out infinite; }
+    .dot.is-on { background: var(--green); }
+    @keyframes live { 50% { opacity: 0.35; } }
+    [data-dk-hidden] .dot { animation: none; }
+    @media (prefers-reduced-motion: reduce) { .dot { animation: none !important; } }
+    .none { padding: 4px 8px 8px; color: var(--muted); }
+    .bar { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 6px 6px 8px; }
+    .bar__title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }
+    .bar__title b { flex: none; max-width: 60%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+    .bar__title span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); }
+    #stage { position: relative; flex: 1; min-height: 0; overflow: hidden; border: 1px solid var(--border); border-radius: var(--radius-sm); }
+    #stage canvas:focus-visible { outline: 2px solid var(--border-focus) !important; outline-offset: -2px; }
+    #note { position: absolute; inset: 0; pointer-events: none; }
+    #note .dk-btn { pointer-events: auto; }
+    [hidden] { display: none !important; }
+    .foot { display: flex; flex-wrap: wrap; gap: 4px 14px; min-height: 26px; padding: 6px 8px 0; color: var(--muted); font-size: 12px; }
+    .foot b { color: var(--fg-dim); font-weight: 600; }
+    #speed { margin-left: auto; }
+    #parts-side { width: 200px; }
+    #parts .dk-nav-item span:first-child { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    #parts .dk-nav-item span:last-child { color: var(--muted); font-size: 11px; font-variant-numeric: tabular-nums; }
+    @media (max-width: 900px) { #parts-side { display: none; } }
+    @media (max-width: 620px) {
+      .dk-layout { flex-direction: column; }
+      .side { width: auto; max-height: 34vh; }
+    }
+  </style>
+</head>
+<body>
+  <div class="dk-layout">
+    <aside class="dk-sidebar side" aria-label="Builds and files">
+      <div class="dk-sidebar__title">Building</div>
+      <div id="builds"><div class="dk-loading">Looking for Blender</div></div>
+      <div class="dk-sidebar__title">Saved files</div>
+      <div id="files"></div>
+    </aside>
+    <main class="dk-main">
+      <div class="bar">
+        <span class="dot" id="dot"></span>
+        <div class="bar__title"><b id="title">Blender</b><span id="status" role="status"></span></div>
+        <button class="dk-btn dk-btn--secondary" id="start" hidden>Start Blender</button>
+        <button class="dk-btn dk-btn--secondary" id="save" hidden>Save a copy</button>
+        <button class="dk-btn dk-btn--danger" id="stop" hidden>Stop this run</button>
+        <button class="dk-btn dk-btn--ghost" id="replay">Replay build</button>
+        <button class="dk-btn dk-btn--ghost" id="fit">Show everything</button>
+      </div>
+      <div class="dk-error" id="error" role="alert" hidden></div>
+      <div id="stage"><div id="note" class="dk-empty"></div></div>
+      <div class="foot">
+        <span><b>Right mouse</b> look</span><span><b>W A S D</b> fly</span><span><b>Q E</b> down, up</span>
+        <span><b>Wheel</b> zoom</span><span><b>F</b> show everything</span><span id="speed">Speed 1x</span>
+      </div>
+    </main>
+    <aside class="dk-sidebar dk-sidebar--right" id="parts-side" aria-label="Parts">
+      <div class="dk-sidebar__title" id="parts-title">Parts</div>
+      <div id="parts"></div>
+    </aside>
+  </div>
+  <script src="viewer.min.js"></script>
+  <script src="studio.js"></script>
+</body>
+</html>

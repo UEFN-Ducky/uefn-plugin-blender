@@ -9,6 +9,8 @@ metadata:
 
 The **Watch in 3D** button above the chat opens a look-only 3D view of your scene. New parts build themselves on screen, reshaped parts morph, moved parts glide. Always show it: call `blender_live_view` before the first modeling step.
 
+The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
+
 ## Open Blender
 
 Nothing else to do. The view updates after every `blender_execute_blender_code` call, never in the middle of one, so make one part per call.

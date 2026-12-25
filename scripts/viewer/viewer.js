@@ -55,9 +55,11 @@ function createView(host, { onSpeed } = {}) {
   let accent = new THREE.Color(0xffffff);
   let glide = null; // where the camera is heading while the person hasn't taken it
   let born = 0;
-  let size = 4;
+  let size = 4; // of what is being built: speed, grid and framing follow it
+  let reach = 4; // of everything, backdrop included: how far the camera must see
   let speed = 1;
   let touched = false; // the person moved: never take the camera from them again
+  let held = false; // the person picked a part: new parts don't move the camera either
   let disposed = false;
 
   const effects = createBuildEffects(scene, world, () => accent);
@@ -90,7 +92,7 @@ function createView(host, { onSpeed } = {}) {
       moving = true;
     }
     if (effects.step(now)) moving = true;
-    const far = camera.position.length() + size * 4;
+    const far = camera.position.length() + reach * 4;
     camera.near = Math.max(size / 4000, 0.0005);
     camera.far = Math.max(far, 10);
     camera.updateProjectionMatrix();
@@ -132,17 +134,31 @@ function createView(host, { onSpeed } = {}) {
     return true;
   }
 
-  function bounds(ids) {
-    const box = new THREE.Box3();
-    for (const id of ids || nodes.keys()) {
-      const node = nodes.get(id);
-      if (node) box.union(node.userData.box);
+  const trisOf = (node) => node.geometry.index.count / 3;
+
+  /** The box of the model itself. A photo studio (a big plain floor, light strips) around a
+   *  detailed model is left out, or the model would be a speck on it. */
+  function subject() {
+    const all = new THREE.Box3(), model = new THREE.Box3();
+    for (const node of nodes.values()) {
+      all.union(node.userData.box);
+      if (trisOf(node) > 200) model.union(node.userData.box);
     }
-    return box;
+    if (model.isEmpty()) return { all, model: all, backdrop: [] };
+    const near = model.clone().expandByScalar(model.getSize(new THREE.Vector3()).length() * 0.35);
+    const backdrop = [];
+    for (const node of nodes.values()) {
+      if (near.containsBox(node.userData.box)) model.union(node.userData.box);
+      else if (trisOf(node) <= 200) backdrop.push(node);
+    }
+    return { all, model, backdrop };
   }
 
   function frameAll(smooth) {
-    const box = bounds();
+    frameBox(subject().model, smooth);
+  }
+
+  function frameBox(box, smooth) {
     if (box.isEmpty()) return;
     const ball = box.getBoundingSphere(new THREE.Sphere());
     const radius = Math.max(ball.radius, 0.001);
@@ -157,6 +173,18 @@ function createView(host, { onSpeed } = {}) {
       camera.position.copy(at);
       camera.lookAt(ball.center);
     }
+    wake();
+  }
+
+  /** Flies to one part and builds it again, to show which one it is. */
+  function showPart(id) {
+    const node = nodes.get(id);
+    if (!node) return;
+    touched = false;
+    frameBox(node.userData.box, true);
+    held = true;
+    effects.finish(node);
+    effects.build(node);
     wake();
   }
 
@@ -280,6 +308,8 @@ function createView(host, { onSpeed } = {}) {
 
   const wire = new THREE.MeshBasicMaterial({ color: 0x888888, wireframe: true, transparent: true, opacity: 0.35 });
 
+  const faint = new THREE.MeshBasicMaterial({ color: 0x888888, transparent: true, opacity: 0.12, depthWrite: false, side: THREE.DoubleSide });
+
   /** Shows one snapshot, and builds what is new or changed in front of the person. */
   function apply(snap) {
     for (const [key, img] of Object.entries(snap.images)) textures.set(key, texture(img));
@@ -334,13 +364,16 @@ function createView(host, { onSpeed } = {}) {
     }
     sweep(snap);
 
-    const box = bounds();
-    if (!box.isEmpty()) {
-      const next = Math.max(box.getSize(new THREE.Vector3()).length(), 0.01);
+    const { all, model, backdrop } = subject();
+    // A studio floor must not hide parts laid out under or behind it.
+    for (const node of backdrop) effects.dress(node, node.userData.dress.map(() => faint));
+    if (!model.isEmpty()) {
+      reach = Math.max(all.getSize(new THREE.Vector3()).length(), 0.01);
+      const next = Math.max(model.getSize(new THREE.Vector3()).length(), 0.01);
       if (!grid || next > size * 1.5 || next < size / 1.5) setGrid(next);
       size = next;
     }
-    if (nodes.size && !touched) frameAll(!first);
+    if (nodes.size && !touched && !held) frameAll(!first);
     wake();
   }
 
@@ -414,6 +447,7 @@ function createView(host, { onSpeed } = {}) {
     for (const r of materials.values()) r.solid.dispose();
     plain.dispose();
     wire.dispose();
+    faint.dispose();
     grid?.geometry.dispose();
     grid?.material.dispose();
     env.dispose();
@@ -425,8 +459,9 @@ function createView(host, { onSpeed } = {}) {
   }
 
   return {
-    apply, setColors, dispose, replay,
-    frameAll: () => frameAll(false),
+    apply, setColors, dispose, replay, showPart,
+    frameAll: () => { held = false; frameAll(false); },
+    parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus: () => canvas.focus({ preventScroll: true }),
     known: () => [...geometries.keys(), ...textures.keys()],
     stats: () => ({ objects: nodes.size, building: effects.count(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),

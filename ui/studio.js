@@ -1,0 +1,263 @@
+/**
+ * The Blender tab (Settings, Installed, Blender and the header button): every Blender building
+ * right now, a 3D view of the picked one, its parts, and the files Blender saved.
+ */
+(function () {
+  "use strict";
+
+  var OPEN = "open"; // the pick for the open Blender; a headless run is picked as "run:<chat>"
+  var $ = function (id) { return document.getElementById(id); };
+  var CHANNEL = "uefn-plugin-ui";
+  var waiting = {}, asked = 0;
+  var state = { online: false, runs: [], files: [] };
+  var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
+  var view = null, since = "", polling = false, timer = 0, listTimer = 0, drawn = {};
+  var FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
+  var FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>';
+
+  function esc(text) {
+    return String(text == null ? "" : text).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; });
+  }
+
+  /** Asks the app. The kit has no bridge of its own in every app version. */
+  function call(method, params) {
+    return new Promise(function (resolve, reject) {
+      var id = "blender-" + (++asked);
+      waiting[id] = { resolve: resolve, reject: reject };
+      parent.postMessage({ channel: CHANNEL, id: id, method: method, params: params || {} }, "*");
+    });
+  }
+
+  /** Runs one of the plugin's own functions; its error text is thrown. */
+  function rpc(method, params) {
+    return call("plugin.call", { method: method, params: params || {} }).then(function (out) {
+      if (!out || out.ok === false) throw new Error((out && out.error) || "Blender didn't answer");
+      return out;
+    });
+  }
+
+  window.addEventListener("message", function (ev) {
+    var data = ev.data;
+    if (ev.source !== parent || !data || data.channel !== CHANNEL) return;
+    var w = data.id && waiting[data.id];
+    if (w) {
+      delete waiting[data.id];
+      if (data.ok) w.resolve(data.result);
+      else w.reject(new Error(data.error || "The app didn't answer"));
+    }
+    if (data.event) onEvent(data.event);
+  });
+
+  function ago(ms) {
+    var s = Math.max(0, (Date.now() - ms) / 1000);
+    return s < 60 ? "just now" : s < 3600 ? Math.floor(s / 60) + " min ago" : s < 86400 ? Math.floor(s / 3600) + " h ago" : Math.floor(s / 86400) + " d ago";
+  }
+
+  function size(bytes) {
+    return bytes < 1048576 ? Math.max(1, Math.round(bytes / 1024)) + " KB" : (bytes / 1048576).toFixed(1) + " MB";
+  }
+
+  function hidden() { return document.documentElement.hasAttribute("data-dk-hidden"); }
+  function run() { return state.runs.find(function (r) { return "run:" + r.chat === pick; }); }
+
+  /** Repaints a list only when it changed, so hover, focus and scroll survive the next look. */
+  function draw(id, html) {
+    if (drawn[id] === html) return;
+    drawn[id] = html;
+    var focused = document.activeElement && $(id).contains(document.activeElement) && document.activeElement.dataset.key;
+    $(id).innerHTML = html;
+    if (focused) {
+      var back = Array.prototype.find.call($(id).querySelectorAll("[data-key]"), function (n) { return n.dataset.key === focused; });
+      if (back) back.focus({ preventScroll: true });
+    }
+  }
+
+  function fail(err) {
+    $("error").textContent = err ? err.message || String(err) : "";
+    $("error").hidden = !err;
+  }
+
+  function act(button, work) {
+    button.disabled = true;
+    fail(null);
+    return work().catch(fail).then(function () { button.disabled = false; });
+  }
+
+  // -------------------------------------------------------------------- lists
+  function build(key, dot, title, text) {
+    return '<div class="row"><button class="dk-nav-item" data-key="' + esc(key) + '"' + (key === pick ? ' aria-current="page"' : "") +
+      '><span class="dot ' + dot + '"></span><span class="row__text"><b>' + esc(title) + "</b><span>" + esc(text) + "</span></span></button></div>";
+  }
+
+  function paint() {
+    draw("builds", state.runs.map(function (r) {
+      return build("run:" + r.chat, r.running ? "is-live" : "", r.title,
+        (r.running ? "Building" : "Finished " + ago(r.at)) + " · " + r.parts + (r.parts === 1 ? " part" : " parts") + (r.script ? " · " + r.script : ""));
+    }).join("") + build(OPEN, state.online ? "is-on" : "", "Open Blender", state.online ? "Connected" : "Not running"));
+
+    draw("files", !state.files ? '<div class="dk-loading">Looking for files</div>' : state.files.map(function (f) {
+      var opens = f.kind === "blend";
+      return '<div class="row"><button class="dk-nav-item" data-key="' + esc(f.path) + '" data-do="' + (opens ? "open" : "show") + '" title="' +
+        esc((opens ? "Open in Blender: " : "Show in folder: ") + f.path) + '">' + FILE + '<span class="row__text"><b>' + esc(f.name) + "</b><span>" +
+        esc(size(f.size) + " · " + ago(f.at)) + '</span></span></button><button class="dk-btn dk-btn--ghost dk-btn--icon" data-do="show" data-key="show:' +
+        esc(f.path) + '" title="Show in folder" aria-label="Show ' + esc(f.name) + ' in its folder">' + FOLDER + "</button></div>";
+    }).join("") || '<div class="none">Models that Blender saves or exports show up here</div>');
+
+    var r = run(), open = pick === OPEN;
+    $("title").textContent = open ? "Open Blender" : r ? r.title : "Blender";
+    $("dot").className = "dot " + (r && r.running ? "is-live" : open && state.online ? "is-on" : "");
+    $("status").textContent = r ? (r.running ? "Building" : "Finished " + ago(r.at)) + (r.script ? " · " + r.script : "")
+      : open ? (state.online ? "Connected" : "Not running") : "";
+    $("start").hidden = !open || state.online;
+    $("save").hidden = !open || !state.online;
+    $("stop").hidden = !(r && r.running);
+  }
+
+  function parts() {
+    var list = view ? view.parts() : [];
+    $("parts-title").textContent = list.length ? "Parts · " + list.length : "Parts";
+    list.sort(function (a, b) { return a.id.localeCompare(b.id, undefined, { numeric: true }); });
+    draw("parts", list.slice(0, 400).map(function (p) {
+      return '<button class="dk-nav-item" data-key="' + esc(p.id) + '" title="' + esc("Show " + p.id) + '"><span>' + esc(p.id) + "</span><span>" +
+        (p.tris < 1000 ? p.tris : (p.tris / 1000).toFixed(p.tris < 10000 ? 1 : 0) + "k") + "</span></button>";
+    }).join("") || '<div class="none">Nothing built yet</div>');
+  }
+
+  function choose(key, byPerson) {
+    chosen = chosen || byPerson;
+    if (key === pick) return;
+    pick = key;
+    since = "";
+    fail(null);
+    start();
+    paint();
+  }
+
+  function look() {
+    clearTimeout(listTimer);
+    listTimer = setTimeout(look, 3000);
+    if (hidden()) return;
+    rpc("studio", {}).then(function (out) {
+      state = out;
+      var live = state.runs.find(function (r) { return r.running; });
+      var last = live || state.runs[0]; // newest first
+      if (!pick || (!chosen && live)) choose(last && (live || !state.online || Date.now() - last.at < 3600e3) ? "run:" + last.chat : OPEN, false);
+      paint();
+    }, function (err) {
+      if (!pick) draw("builds", '<div class="dk-error">' + esc(err.message) + "</div>");
+    });
+  }
+
+  // ------------------------------------------------------------------ 3D view
+  function color(name) {
+    var probe = document.createElement("i");
+    probe.style.cssText = "display:none;color:var(" + name + ")";
+    document.body.appendChild(probe);
+    var c = getComputedStyle(probe).color;
+    probe.remove();
+    return /^rgb/.test(c) ? c : "gray";
+  }
+
+  function recolor() { if (view) view.setColors({ line: color("--muted"), highlight: color("--accent") }); }
+
+  function note(title, text) {
+    $("note").hidden = !title;
+    $("note").innerHTML = title ? '<div class="dk-empty__title">' + esc(title) + "</div>" + esc(text || "") : "";
+  }
+
+  /** A fresh view for every pick: its own camera, and the parts build themselves again. */
+  function start() {
+    if (view) view.dispose();
+    view = null;
+    $("speed").textContent = "Speed 1x";
+    note("Loading the scene");
+    try {
+      view = window.__duckyBlenderView.createView($("stage"), {
+        onSpeed: function (v) { $("speed").textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
+      });
+    } catch (err) {
+      return note("This PC can't show 3D here", err.message);
+    }
+    recolor();
+    parts();
+    poll(0);
+  }
+
+  function poll(wait) {
+    clearTimeout(timer);
+    timer = setTimeout(ask, wait);
+  }
+
+  function ask() {
+    if (!view || polling) return;
+    if (hidden()) return poll(600);
+    var mine = view, r = pick !== OPEN;
+    polling = true;
+    rpc("live_view", { known: view.known(), since: since, source: r ? "headless" : "open", chat: r ? pick.slice(4) : "" }).then(function (out) {
+      polling = false;
+      if (mine !== view) return poll(0);
+      var wait = r ? 700 : 1500;
+      if (!out.same) {
+        view.apply(out);
+        since = out.pending ? "" : out.rev;
+        wait = out.pending ? 0 : Math.max(wait, out.ms * 10);
+        parts();
+      }
+      if (out.same || !out.pending) note(view.stats().objects ? "" : "Nothing built yet", "Parts show up here as they are made");
+      poll(wait);
+    }, function (err) {
+      polling = false;
+      if (mine !== view) return poll(0);
+      since = "";
+      // Busy with a step, or closed: what is on screen stays.
+      if (!view.stats().objects) {
+        if (r || state.online) note(err.message, "");
+        else note("Blender isn't open", "Start it here, or ask a ducky to build something");
+      }
+      poll(3000);
+    });
+  }
+
+  // ------------------------------------------------------------------ actions
+  $("builds").onclick = function (e) {
+    var b = e.target.closest("[data-key]");
+    if (b) choose(b.dataset.key, true);
+  };
+  $("files").onclick = function (e) {
+    var b = e.target.closest("[data-do]");
+    if (!b) return;
+    var path = b.dataset.key.replace(/^show:/, "");
+    act(b, function () { return rpc(b.dataset.do === "open" ? "studio_open_file" : "studio_show_file", { path: path }); });
+  };
+  $("parts").onclick = function (e) {
+    var b = e.target.closest("[data-key]");
+    if (b && view) view.showPart(b.dataset.key);
+  };
+  $("replay").onclick = function () { if (view) { view.replay(); view.focus(); } };
+  $("fit").onclick = function () { if (view) { view.frameAll(); view.focus(); } };
+  $("start").onclick = function () { act(this, function () { return rpc("studio_start", {}).then(look); }); };
+  $("save").onclick = function () {
+    act(this, function () {
+      return rpc("studio_save", {}).then(function (out) {
+        state.files = out.files;
+        paint();
+        $("status").textContent = "Saved " + out.path.replace(/^.*[\\/]/, "");
+      });
+    });
+  };
+  $("stop").onclick = function () {
+    var r = run(), button = this;
+    if (!r) return;
+    call("ui.confirm", {
+      title: "Stop this run?", message: "Blender ends right away. What " + (r.script || "the script") + " did not save yet is lost.", confirm: "Stop it", danger: true,
+    }).then(function (out) {
+      if (out && out.confirmed) act(button, function () { return rpc("studio_stop", { chat: r.chat, pid: r.pid }).then(look); });
+    });
+  };
+
+  function onEvent(e) {
+    if (e.type === "appearance_theme") setTimeout(recolor, 50);
+    if (e.type === "panel.visibility" && e.visible) { look(); poll(0); }
+  }
+  look();
+})();

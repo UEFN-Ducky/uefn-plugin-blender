@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
-from . import live_view
+from . import live_view, studio
 from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, needs_upgrade_warning, plugin_root
 
 log = logging.getLogger("uefn.plugin.blender")
@@ -364,7 +364,7 @@ def register(api) -> None:
 
     def _live_view(known: list[str] | None = None, since: str = "", source: str = "open", chat: str = "") -> dict[str, Any]:
         if source == "headless":
-            local = live_view.sandboxes(live_view.sandbox_roots()).get(chat) if chat else None
+            local = live_view.sandboxes(live_view.sandbox_roots(), None, studio.DAY_S).get(chat) if chat else None
             if chat and local is None:
                 return {"ok": False, "error": "This chat's sandbox is gone"}
             return live_view.feed(live_view.feed_dir(local), known, since)
@@ -388,6 +388,26 @@ def register(api) -> None:
         return {"ok": True, "runs": runs}
 
     api.register_panel_rpc("live_runs", _live_runs)
+
+    def _studio() -> dict[str, Any]:
+        online, detail = _socket_live()
+        return {"ok": True, "online": online, "detail": detail, "runs": studio.runs(), "files": studio.files()}
+
+    def _studio_save() -> dict[str, Any]:
+        path, code = studio.save_code()
+        try:
+            _execute(code)
+        except Exception as exc:
+            return {"ok": False, "error": str(exc).strip().splitlines()[-1]}
+        studio.add_saved(path)
+        return {"ok": True, "path": path, "files": studio.files()}
+
+    api.register_panel_rpc("studio", _studio)
+    api.register_panel_rpc("studio_save", _studio_save)
+    api.register_panel_rpc("studio_start", studio.start_blender)
+    api.register_panel_rpc("studio_stop", lambda chat="", pid=0: studio.stop_run(str(chat), int(pid)))
+    api.register_panel_rpc("studio_show_file", lambda path="": studio.show_file(path))
+    api.register_panel_rpc("studio_open_file", lambda path="": studio.open_file(path))
 
     @api.tool(name="blender_status", intent=r"\bblender\b")
     def blender_status() -> str:

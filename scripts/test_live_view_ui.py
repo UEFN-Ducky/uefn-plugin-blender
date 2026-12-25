@@ -92,7 +92,10 @@ def page():
             # Hands the test the view boot.js makes, to read the camera.
             tab.evaluate("""() => { let lib; Object.defineProperty(window, "__duckyBlenderView", {configurable: true,
                 get: () => lib, set: (v) => { const make = v.createView;
-                lib = {createView: (...a) => (window.__view = make(...a))}; }}); }""")
+                lib = {createView: (...a) => { const view = window.__view = make(...a), apply = view.apply;
+                  // How many effects each snapshot starts, read at once: a slow PC finishes them before a later look.
+                  view.apply = (s) => { apply(s); (window.__started ||= []).push(view.stats().building); };
+                  return view; }}; }}); }""")
             yield tab
             assert errors == []
             browser.close()
@@ -133,7 +136,7 @@ def test_the_button_shows_only_while_blender_is_used_and_sits_above_the_chat_box
 def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     _open(page, cube_snapshot())
     assert page.locator(".dbl-panel").is_visible() and page.locator(".dbl-pill").is_hidden()
-    assert page.evaluate("window.__view.stats().building") == 1, "the first part builds itself"
+    assert page.evaluate("window.__started") == [1], "the first part builds itself"
     page.wait_for_function("window.__view.stats().building === 0")
     page.wait_for_timeout(200)
     # The red cube is really on the canvas.
@@ -151,7 +154,7 @@ def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     page.wait_for_function("window.__view.stats().objects === 3")
     assert page.evaluate("window.__calls.at(-1)[1].known.includes('mesh:cube')")
     assert page.locator(".dbl-status").inner_text() == "Added Cube1"
-    assert page.evaluate("window.__view.stats().building") == 2, "only the new parts build"
+    assert page.evaluate("window.__started") == [1, 2], "only the new parts build"
     page.wait_for_function("window.__view.stats().building === 0")
 
 
@@ -164,11 +167,10 @@ def test_moved_reshaped_and_deleted_parts_play_and_settle(page) -> None:
     page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", after)
     page.evaluate("activity('done')")
     page.wait_for_function("window.__view.stats().objects === 2")
-    assert page.evaluate("window.__view.stats().building") == 3, "one reshapes, one glides, one dissolves"
+    assert page.evaluate("window.__started") == [3, 3], "one reshapes, one glides, one dissolves"
     page.wait_for_function("window.__view.stats().building === 0")
     assert sorted(page.evaluate("window.__view.known()")) == ["mesh:cube", "mesh:new"]
-    page.click(".dbl-replay")
-    assert page.evaluate("window.__view.stats().building") == 2
+    assert page.evaluate("window.__view.replay(), window.__view.stats().building") == 2
     page.wait_for_function("window.__view.stats().building === 0")
 
 
@@ -237,6 +239,45 @@ def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
     page.keyboard.press("Escape")
     page.locator(".dbl-panel").wait_for(state="hidden")
     assert page.locator("canvas").count() == 0
+
+
+def _prefs(page, **prefs) -> None:
+    page.evaluate("""p => { const call = window.__duckyPluginHost.forPlugin().call;
+        window.__duckyPluginHost = {forPlugin: () => ({call, prefs: {get: () => p}})}; }""", prefs)
+
+
+def test_the_button_setting_hides_it(page) -> None:
+    _prefs(page, live_button=False)
+    page.evaluate("activity('start')")
+    assert page.locator(".dbl-pill").is_hidden()
+
+
+def test_it_opens_by_itself_when_asked_to_and_stays_closed_once_closed(page) -> None:
+    _prefs(page, live_auto_open=True)
+    page.focus("#t")
+    page.evaluate("activity('start')")
+    page.wait_for_function("window.__view")
+    assert page.evaluate("document.activeElement.id") == "t", "typing goes on"
+    page.click(".dbl-close")
+    page.evaluate("activity('done')")
+    page.evaluate("activity('start')")
+    assert page.locator(".dbl-panel").is_hidden() and page.locator(".dbl-pill").is_visible()
+
+
+def test_a_big_plain_studio_around_the_model_does_not_shrink_it(page) -> None:
+    snap = cube_snapshot()
+    _open(page, snap)
+    alone = _camera(page)[:3]
+    page.click(".dbl-close")
+    # The same cube with real detail, on a floor 60 times its size.
+    snap = cube_snapshot("1:9", objects=2)
+    mesh = snap["meshes"]["mesh:cube"]
+    idx = base64.b64decode(mesh["idx"])
+    snap["meshes"]["mesh:model"] = {**mesh, "tris": 12 * 20, "idx": base64.b64encode(idx * 20).decode(), "groups": [[0, 36 * 20, 0]]}
+    snap["objects"][0]["mesh"] = "mesh:model"
+    snap["objects"][1]["matrix"] = [60, 0, 0, 0, 0, 60, 0, 0, 0, 0, 0.01, 0, 0, 0, -1, 1]
+    _open(page, snap)
+    assert _camera(page)[:3] == pytest.approx(alone, abs=0.05)
 
 
 def test_bigger_and_unload(page) -> None:
