@@ -40,6 +40,8 @@ When your start rules say "Quick helpers", you have a `quick-helper` (your `Agen
 - Send them again whenever a part needs facts you don't have, for the next parts while the current one renders in the background.
 - One file, or one bpy name (`blender_get_python_api_docs`): look yourself, that is faster.
 - Building is never a helper's job: that is a parallel run or a sub-agent (below). A sub-agent sends its own helpers.
+- **The person says "quick helpers"?** They mean these, in your own chat: never a new team or group. Send them for every look-up of the job. Is the work itself building? Say in one line that quick helpers only read, build it yourself in parallel runs, and ask with `ducky_ask_user` before you start more agents.
+- Call only these "quick helpers" when you talk to the person. A chat of its own is an "agent".
 - How to ask well: `skill_read_subskill("ducky", "quick_helpers")`.
 
 ## Several agents on one model

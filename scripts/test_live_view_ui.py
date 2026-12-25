@@ -499,6 +499,38 @@ def test_the_pointer_is_gone_while_flying_and_back_where_it_was_pressed(page) ->
     assert page.evaluate("document.pointerLockElement === null")
 
 
+def test_a_press_right_after_flying_works_while_the_browser_still_holds_the_pointer(page) -> None:
+    # Dec 25 2026: setPointerCapture threw InvalidStateError on a locked pointer, and the app turned the plugin off.
+    _app(page)
+    _open(page, cube_snapshot())
+    page.evaluate("""() => { const exit = document.exitPointerLock.bind(document);
+        document.exitPointerLock = () => setTimeout(exit, 400); }""")
+    stage = page.locator(".dbl-stage").bounding_box()
+    held = "document.pointerLockElement === document.querySelector('.dbl-stage canvas')"
+    page.mouse.move(stage["x"] + stage["width"] / 2, stage["y"] + stage["height"] / 2)
+    page.mouse.down(button="right")
+    page.wait_for_function(held)
+    page.mouse.up(button="right")
+    assert page.evaluate(held), "the browser is still at it"
+    page.mouse.down()
+    page.mouse.up()
+    page.locator(".dbl-notebox").wait_for()
+    assert _state(page)["lit"] == "Cube0"
+    page.wait_for_function("document.pointerLockElement === null")
+    # The next flight goes on when the end of the last one comes late.
+    page.mouse.down(button="right")
+    page.wait_for_function(held)
+    page.mouse.up(button="right")
+    page.mouse.down(button="right")
+    page.wait_for_timeout(700)
+    before = _camera(page)
+    page.mouse.move(stage["x"] + stage["width"] / 2 + 60, stage["y"] + stage["height"] / 2, steps=3)
+    assert _camera(page) != before and page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "none"
+    page.mouse.up(button="right")
+    page.wait_for_function("document.pointerLockElement === null")
+    assert page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "default"
+
+
 def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
     page.evaluate("activity('start')")
     page.click(".dbl-pill")

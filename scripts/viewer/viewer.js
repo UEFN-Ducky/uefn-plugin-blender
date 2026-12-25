@@ -331,7 +331,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
       canvas.focus({ preventScroll: true });
       if (drag) return;
       drag = { id: e.pointerId, button: e.button, far: 0 };
-      canvas.setPointerCapture(e.pointerId);
+      capture();
       if (e.button === 2) hidePointer();
       else if (tool === "hand" || e.button !== 0) canvas.style.cursor = "grabbing";
     },
@@ -394,6 +394,15 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   };
   for (const [name, fn] of Object.entries(on)) canvas.addEventListener(name, fn, { passive: false });
 
+  /** Keeps a drag that leaves the canvas. A locked pointer can't be captured (the browser throws),
+   *  and stays on the canvas by itself. */
+  function capture() {
+    if (document.pointerLockElement) return;
+    try { canvas.setPointerCapture(drag.id); } catch { /* let go already */ }
+  }
+
+  let leaving = false; // the browser takes a moment to give the pointer back
+
   /** Flying: the pointer is gone, can't hit a screen edge, and is back where it was pressed after. */
   function hidePointer() {
     canvas.style.cursor = "none";
@@ -401,13 +410,21 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, getHistory,
   }
 
   function freePointer() {
-    if (!drag && document.pointerLockElement === canvas) document.exitPointerLock();
+    if (drag || document.pointerLockElement !== canvas) return;
+    leaving = true;
+    document.exitPointerLock();
   }
 
-  /** The lock is gone while the button is still down: Escape, or another window came up. */
+  /** The lock is gone while the button is still down: Escape, another window came up, or the last
+   *  flight's end came after the next press. */
   function onLock() {
     if (document.pointerLockElement === canvas) return freePointer();
-    if (drag?.button === 2) release();
+    const late = leaving;
+    leaving = false;
+    if (!drag) return;
+    if (drag.button === 2 && !late) return release();
+    capture();
+    if (drag.button === 2) hidePointer();
   }
   document.addEventListener("pointerlockchange", onLock);
 
