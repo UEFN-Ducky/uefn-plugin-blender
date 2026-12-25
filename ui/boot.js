@@ -1,6 +1,7 @@
 /**
- * Blender shell.boot: while an agent uses Blender, a button floats above the chat box. Pressing
- * it opens a 3D view of the scene the agent is building, to fly around in (look only).
+ * Blender shell.boot: a button floats above the chat box of every agent that uses Blender, until
+ * the person closes it ("/blender watch" brings it back). Pressing it opens a 3D view of the
+ * scene the agent is building, to fly around in (look only).
  *
  * It runs in the app's own window because only that can sit above the chat box. Everything is
  * on <body>, placed over the chat with its measured box: React owns the chat's own elements.
@@ -9,7 +10,9 @@
   "use strict";
 
   var PID = "blender";
-  var RECENT_MS = 10 * 60 * 1000; // the button stays this long after the last Blender call
+  var RECENT_MS = 10 * 60 * 1000; // an older push is history, and an agent this quiet is gone
+  var KEEP_MS = 7 * 24 * 3600 * 1000; // a chat's button is remembered this long after its last build
+  var STORE = "uefn-ducky-blender-live";
   var LOST_MS = 15 * 1000; // a stopped turn never says "done": ask Blender again after this
   var IDLE_POLL_MS = 1500;
   var HEADLESS_POLL_MS = 700; // reading a headless run's files never holds Blender up
@@ -23,7 +26,8 @@
 
   var chats = {}; // conv id -> {at, running, since, summary, source: "open" | "headless"}
   var shown = ""; // the chat whose Blender the view shows, as "source:conv"
-  var root = null, pill = null, panel = null, stage = null, note = null, title = null, status = null, speedLabel = null;
+  var openFor = "", here = false; // the chat the view was opened in, and whether it is on screen
+  var root = null, dock = null, pill = null, panel = null, stage = null, note = null, title = null, status = null, speedLabel = null;
   var view = null, open = false, big = false;
   var placeTimer = 0, pollTimer = 0, polling = false, session = 0;
   var since = "", dirty = true, offline = false;
@@ -72,49 +76,68 @@
     return tab ? tab.getAttribute("data-tab-id").replace(/^chat:/, "") : "";
   }
 
-  /** The chat being watched: the one on screen when it uses Blender, else the last that did. */
+  /** The chat being watched, or null when none on screen uses Blender. */
   function current() {
-    var here = chatOf(findPane());
-    if (chats[here]) return here;
-    var best = null;
+    var pane = findPane();
+    return pane ? chatOf(pane) : null;
+  }
+
+  /** The rows outlive a restart of the app: the button stays until it is closed. */
+  function save() {
+    var keep = {};
     Object.keys(chats).forEach(function (id) {
-      if (best === null || chats[id].at > chats[best].at) best = id;
+      var c = chats[id];
+      if (Date.now() - c.at < KEEP_MS) keep[id] = { at: c.at, source: c.source, name: c.name, item: c.item, closed: c.closed };
     });
-    return best;
+    try { localStorage.setItem(STORE, JSON.stringify(keep)); } catch (e) { /* storage is off: this session only */ }
+  }
+
+  function restore() {
+    var saved = {};
+    try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { /* none, or not ours */ }
+    Object.keys(saved).forEach(function (id) {
+      if (Date.now() - saved[id].at < KEEP_MS) Object.assign(rowOf(id), saved[id]);
+    });
+  }
+
+  function rowOf(id) {
+    return chats[id] || (chats[id] = {
+      at: 0, running: false, since: 0, summary: "", source: "open", name: "", item: "", parts: [], lead: null, closed: false,
+    });
   }
 
   // ---------------------------------------------------------------- the chat it sits on
-  /** The visible chat to float over: the one using Blender, else the focused one. */
+  /** The chat on screen to float over: the one the view was opened in, else the focused one that
+   *  uses Blender, else any that does. Never a chat that has nothing to do with Blender. */
   function findPane() {
     var panes = Array.prototype.filter.call(
       document.querySelectorAll(".chat-pane-root:not(.chat-pane-root--hidden):not(.chat-pane-root--popup)"),
-      function (p) { return p.getClientRects().length > 0; });
-    var uses = panes.filter(function (p) {
-      var row = chats[chatOf(p)];
-      return row && Date.now() - row.at < RECENT_MS;
-    });
-    var focused = panes.filter(function (p) { return p.closest(".editor-group.is-focused"); });
-    return uses[0] || focused[0] || panes[0] || null;
+      function (p) {
+        var row = chats[chatOf(p)];
+        return p.getClientRects().length > 0 && row && (!row.closed || (open && chatOf(p) === openFor));
+      });
+    return panes.filter(function (p) { return open && chatOf(p) === openFor; })[0]
+      || panes.filter(function (p) { return p.closest(".editor-group.is-focused"); })[0] || panes[0] || null;
   }
 
   function place() {
-    var last = chats[current()];
-    var wanted = open || (setting("live_button", true) && last && (last.running || Date.now() - last.at < RECENT_MS));
-    if (!wanted) return hideAll();
+    if (document.hidden) return;
     var pane = findPane();
     var box = pane && pane.querySelector(".chat-pane-input-area");
-    if (!box) {
+    here = Boolean(open && box && chatOf(pane) === openFor);
+    if (!box || (!here && !setting("live_button", true))) {
       root.hidden = true;
       return;
     }
     var area = box.getBoundingClientRect(), whole = pane.getBoundingClientRect();
     var pad = parseFloat(getComputedStyle(box).paddingRight) || 0;
     root.hidden = false;
-    pill.hidden = open;
-    panel.hidden = !open;
-    if (!open) {
-      pill.style.right = Math.round(window.innerWidth - area.right + pad) + "px";
-      pill.style.bottom = Math.round(window.innerHeight - area.top + GAP) + "px";
+    dock.hidden = here;
+    panel.hidden = !here;
+    if (!here) {
+      dock.style.right = Math.round(window.innerWidth - area.right + pad) + "px";
+      dock.style.bottom = Math.round(window.innerHeight - area.top + GAP) + "px";
+      pill.classList.toggle("is-running", chats[chatOf(pane)].running);
       return;
     }
     panel.classList.toggle("is-big", big);
@@ -135,17 +158,20 @@
 
   function show() {
     build();
-    if (!placeTimer) placeTimer = setInterval(place, 200);
+    if (!placeTimer) placeTimer = setInterval(place, 250);
     place();
     paint();
+    save();
   }
 
   // ------------------------------------------------------------------- the UI
   var CSS = [
     ".dbl-root{position:fixed;inset:0;z-index:35;pointer-events:none;font:13px/1.4 var(--font-ui,inherit);color:var(--fg)}",
     ".dbl-root[hidden],.dbl-root [hidden]{display:none!important}",
-    ".dbl-pill{position:fixed;pointer-events:auto;display:flex;align-items:center;gap:8px;height:34px;padding:0 14px 0 12px;max-width:320px;border:1px solid var(--border);border-radius:999px;background:var(--card);color:var(--fg);box-shadow:var(--shadow-md);font:inherit;font-weight:600;cursor:pointer}",
-    ".dbl-pill:hover{background:var(--card-hover);border-color:var(--border-light)}",
+    ".dbl-dock{position:fixed;pointer-events:auto;display:flex;align-items:center;height:34px;border:1px solid var(--border);border-radius:999px;background:var(--card);box-shadow:var(--shadow-md);overflow:hidden}",
+    ".dbl-pill{display:flex;align-items:center;gap:8px;height:100%;padding:0 6px 0 12px;border:0;background:none;color:var(--fg);font:inherit;font-weight:600;cursor:pointer}",
+    ".dbl-pill:hover{background:var(--card-hover)}",
+    ".dbl-dock .dbl-icon{height:100%;border-radius:0}",
     ".dbl-root button:focus-visible,.dbl-stage canvas:focus-visible{outline:2px solid var(--border-focus)!important;outline-offset:-2px}",
     ".dbl-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--muted)}",
     ".is-running .dbl-dot{background:var(--green);animation:dbl-pulse 1.4s ease-in-out infinite}",
@@ -175,7 +201,11 @@
     pill.type = "button";
     pill.title = "Watch the agent build in Blender";
     pill.append(el("span", "dbl-dot"), el("span", "", "Watch in 3D"));
-    pill.onclick = function () { openView(); };
+    pill.onclick = function () { openView(current()); };
+    dock = el("div", "dbl-dock");
+    dock.append(pill, button("dbl-icon dbl-off", "Close (type /blender watch to bring it back)", "M18 6 6 18M6 6l12 12", function () {
+      closeButton(current());
+    }));
 
     panel = el("section", "dbl-panel");
     panel.setAttribute("aria-label", "Blender live view");
@@ -218,7 +248,7 @@
       if (big) setBig(false);
       else dismiss();
     });
-    root.append(pill, panel);
+    root.append(dock, panel);
     document.body.appendChild(root);
   }
 
@@ -245,14 +275,14 @@
     return Object.keys(chats).filter(function (id) {
       return chats[id].source === "open" && (chats[id].running || chats[id].parts.length) && Date.now() - chats[id].at < RECENT_MS;
     }).sort(function (a, b) { return chats[b].at - chats[a].at; }).map(function (id) {
-      return { id: id, name: chats[id].name, running: chats[id].running, parts: chats[id].parts };
+      return { id: id, name: chats[id].name, running: chats[id].running, parts: chats[id].parts, lead: chats[id].lead };
     });
   }
 
   function paint(problem) {
     if (!root) return;
-    var last = chats[current()], running = Boolean(last && last.running);
-    pill.classList.toggle("is-running", running);
+    if (!open) return;
+    var last = chats[openFor], running = Boolean(last && last.running);
     panel.classList.toggle("is-running", running);
     title.textContent = title.title = (last && (last.item || last.name)) || "Blender";
     status.textContent = status.title = offline ? "Blender isn't open"
@@ -290,8 +320,10 @@
     return loading;
   }
 
-  function openView(quiet) {
-    if (open) return;
+  function openView(id, quiet) {
+    if (id === null || (open && openFor === id)) return;
+    closeView();
+    openFor = id;
     open = true;
     session += 1;
     var mine = session;
@@ -320,14 +352,62 @@
 
   /** The person closed it: it doesn't open by itself for this chat again. */
   function dismiss() {
-    var id = current();
-    if (id !== null) chats[id].dismissed = true;
+    if (chats[openFor]) chats[openFor].dismissed = true;
     closeView();
   }
 
+  /** The person closed the button: it stays away from this chat until "/blender watch". */
+  function closeButton(id) {
+    if (open && openFor === id) closeView();
+    if (!chats[id]) return;
+    chats[id].closed = true;
+    save();
+    place();
+  }
+
+  function watch(id) {
+    rpc("live_source", { chat: id }).then(function (out) { return out || {}; }, function () { return {}; }).then(function (out) {
+      var known = Boolean(chats[id]), row = rowOf(id);
+      if (out.source && (!known || !row.running)) row.source = out.source;
+      row.name = out.name || row.name;
+      row.item = out.item || row.item;
+      row.closed = row.dismissed = false;
+      row.at = row.at || Date.now();
+      show();
+      openView(id);
+    });
+  }
+
+  // ------------------------------------------------------------- /blender watch
+  /** Plugins can't add commands to the chat box, so this one is taken out before it is sent. */
+  function command(box) {
+    var m = box && /^\s*\/blender\s+(watch|close)\s*$/i.exec(box.value);
+    var id = m && chatOf(box.closest(".chat-pane-root"));
+    if (!id) return false;
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "");
+    box.dispatchEvent(new Event("input", { bubbles: true }));
+    if (m[1].toLowerCase() === "watch") watch(id);
+    else closeButton(id);
+    return true;
+  }
+
+  function onCommand(e) {
+    var t = e.target, box = null;
+    if (!t || !t.closest) return;
+    if (e.type === "keydown") {
+      if (e.key !== "Enter" || e.shiftKey || e.isComposing) return;
+      box = t.closest(".chat-pane-textarea");
+    } else if (t.closest(".chat-pane-send-target button")) {
+      box = t.closest(".chat-pane-root").querySelector(".chat-pane-textarea");
+    }
+    if (!command(box)) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  }
+
   function openByItself(id) {
-    if (open || chats[id].dismissed || !setting("live_auto_open", false)) return;
-    if (chatOf(findPane()) === id) openView(true);
+    if (open || chats[id].dismissed || chats[id].closed || !setting("live_auto_open", false)) return;
+    if (current() === id) openView(id, true);
   }
 
   function closeView() {
@@ -340,8 +420,9 @@
     view = null;
     working = [];
     speedLabel.textContent = "Speed 1x";
+    here = false;
     place();
-    if (!pill.hidden) pill.focus({ preventScroll: true });
+    if (!dock.hidden) pill.focus({ preventScroll: true });
   }
 
   function poll(delay) {
@@ -358,8 +439,8 @@
 
   function ask() {
     if (!view || polling) return;
-    var chat = current(), row = chats[chat], headless = Boolean(row && row.source === "headless");
-    if (document.hidden || root.hidden || (!headless && workingNow())) return poll(500);
+    var chat = openFor, row = chats[chat], headless = Boolean(row && row.source === "headless");
+    if (document.hidden || !here || (!headless && workingNow())) return poll(500);
     var mine = session, from = (headless ? "headless:" : "open:") + (headless ? chat : "");
     if (from !== shown) {
       shown = from;
@@ -421,7 +502,13 @@
     if (event.type === "appearance_changed") return void setTimeout(recolor, 300);
     if (event.type !== "blender_activity" || Date.now() - event.at > RECENT_MS) return;
     var id = event.conv_id || "";
-    var row = chats[id] || (chats[id] = { at: 0, running: false, since: 0, summary: "", source: "open", name: "", item: "", parts: [] });
+    var row = rowOf(id);
+    row.lead = event.lead || row.lead;
+    // Its lead and its teammates get the button too: they watch the same build.
+    (event.watchers || []).forEach(function (other) {
+      if (chats[other]) return;
+      Object.assign(rowOf(other), { at: event.at, source: event.source || "open", item: event.item || "" });
+    });
     if (event.name) row.name = event.name;
     if (event.item) row.item = event.item;
     row.at = Math.max(row.at, event.at);
@@ -481,6 +568,10 @@
   window.__uefnPanelPush = panelPush;
   var onResize = function () { if (placeTimer) place(); };
   window.addEventListener("resize", onResize);
+  window.addEventListener("keydown", onCommand, true); // before the chat box reads the key
+  window.addEventListener("click", onCommand, true);
+  restore();
+  if (Object.keys(chats).length) show();
 
   window.__duckyPluginBootCleanups[PID] = function () {
     if (open) closeView();
@@ -488,6 +579,8 @@
     hideAll();
     chats = {};
     window.removeEventListener("resize", onResize);
+    window.removeEventListener("keydown", onCommand, true);
+    window.removeEventListener("click", onCommand, true);
     if (root) root.remove();
     root = null;
     onPush = function () {}; // another plugin may have wrapped this one: stay in the chain, do nothing

@@ -148,6 +148,21 @@ def test_one_agents_parallel_runs_show_together_and_old_ones_do_not(tmp_path: Pa
     assert sorted((a["name"], a["running"]) for a in out["agents"]) == [("door", False), ("hood", True)]
 
 
+def test_sub_agents_are_listed_under_the_agent_that_leads_them(tmp_path: Path) -> None:
+    now = time.time()
+    _run(tmp_path / "lead", f"{int((now - 50) * 1000)}-1", {"tub": "t"}, at=now - 1)
+    _run(tmp_path / "sub", f"{int((now - 40) * 1000)}-2", {"seat": "s"}, at=now - 2, script="seat.py")
+    _run(tmp_path / "sub", f"{int((now - 40) * 1000)}-3", {"belt": "b"}, at=now - 3, script="belt.py")
+    boss = {"id": "boss", "name": "Boss", "lead": None}
+    out = lv.together([
+        {"chat": "lead", "name": "Body", "base": tmp_path / "lead", "lead": dict(boss)},
+        {"chat": "sub", "name": "Interior", "base": tmp_path / "sub", "lead": {"id": "lead", "name": "Body", "lead": dict(boss)}}])
+    rows = {a["name"]: a["lead"] for a in out["agents"]}
+    assert rows["Body"]["id"] == "boss"
+    # The runs side by side are Interior's own, and Interior works for the row Body builds under.
+    assert rows["seat"]["id"] == rows["belt"]["id"] == "sub" and rows["seat"]["lead"]["id"] == "lead#0"
+
+
 class _Api:
     def __init__(self, folder: Path) -> None:
         self.folder, self.tools, self.rpcs, self.probe = folder, {}, {}, None
@@ -177,7 +192,9 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     pushed: list[dict] = []
     host = type(sys)("backend.plugin_api")
     host.push_ui_event, host._resolve_ask_user_conv_id = pushed.append, lambda: "chat-9"
-    host.load_conversation_meta = lambda chat: type("Meta", (), {"title": f"Title {chat}"})()
+    teams = {"team": {"is_group": True, "leader_conv_id": "boss"}, "sub-team": {"is_group": True, "leader_conv_id": "chat-5", "parent_conv_id": "team"},
+             "boss": {"parent_conv_id": "team"}, "chat-5": {"parent_conv_id": "sub-team"}, "chat-6": {"parent_conv_id": "sub-team"}}
+    host.load_conversation_meta = lambda chat: type("Meta", (), {"title": f"Title {chat}", **teams.get(chat, {})})()
     monkeypatch.setitem(sys.modules, "backend.plugin_api", host)
     monkeypatch.setattr(plugin, "ensure_live", lambda **_kw: {})
     monkeypatch.setattr(plugin, "plugin_root", lambda: HERE.parent)
@@ -240,6 +257,17 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     assert {r["chat"] for r in api.rpcs["live_runs"]()["runs"]} == {"chat-1", "chat-3"}
     shared = api.rpcs["live_view"](source="headless", chat="chat-3")
     assert shared["ok"] and shared["name"] == "hypercar" and [a["id"] for a in shared["agents"]] == ["chat-1#0"]
+    assert api.rpcs["live_source"](chat="chat-3") == {"ok": True, "source": "headless", "name": "Title chat-3", "item": "hypercar"}
+
+    # A team shares a view with no item at all; the lead and the groups' tabs can watch it too.
+    for chat in ("chat-5", "chat-6"):
+        _run(lv.feed_dir(_sandbox(tmp_path / "boxes", chat)), f"{int(time.time() * 1000)}-7", {f"part {chat}": chat}, at=time.time())
+    assert {r["chat"] for r in api.rpcs["live_runs"]()["runs"]} >= {"chat-5", "chat-6", "sub-team", "team", "boss"}
+    for chat in ("boss", "team", "chat-6"):
+        seen = api.rpcs["live_view"](source="headless", chat=chat)
+        assert {o["id"] for o in seen["objects"]} == {"part chat-5", "part chat-6"}, chat
+    leads = {a["id"]: a["lead"]["id"] for a in seen["agents"]}
+    assert leads == {"chat-5#0": "boss", "chat-6#0": "chat-5#0"}
 
 
 # Everything below runs in a Blender of its own (background, factory settings): never the

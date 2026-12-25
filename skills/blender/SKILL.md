@@ -55,7 +55,7 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 1. **Call `blender_live_view(item="<what you build>")` first**, in every Blender job, before you model anything. The item ("Hypercar") is the title of the view.
 2. Tell the person once, in one line: "Press **Watch in 3D** above the chat to watch."
 3. Work in the open Blender with `blender_execute_blender_code` unless you need a headless run. Never go headless without the watcher below.
-4. **Several agents on one model: every agent passes the same `item`.** The person then sees all parts in one view, with a named cursor per agent. Split the parts first; rules: `live_view`, "Several agents on one model".
+4. **Several agents on one model: every agent passes the same `item`.** The person then sees all parts in one view, with a named cursor per agent. **Four or more independent parts? Read `live_view`, "Several agents on one model", before you start:** it says when parallel runs, sub-agents (one part each, then they end) or a team is fastest, and the rules for sharing a model.
 5. **Give every object its real name when you create it** (`wheel_FL`, never `Cube.003`): the view shows the name of the part you are on, and your cursor goes to it.
 
 While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.

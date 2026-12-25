@@ -66,13 +66,16 @@ function createView(host, { onSpeed, onWork } = {}) {
   let reach = 4; // of everything, backdrop included: how far the camera must see
   let speed = 1;
   let touched = false; // the person moved: never take the camera from them again
-  let held = false; // the person picked a part: new parts don't move the camera either
+  let placed = false; // the first scene is framed once; after that only the person moves the camera
   let disposed = false;
 
   let crewList = [];
   let crew = null;
   const effects = createBuildEffects(scene, world, (node) => crew?.color(node.userData.by) || accent);
-  crew = createCrew(host, camera, effects, { onWork });
+  crew = createCrew(host, camera, effects, {
+    onWork, onGo: goTo,
+    made: (id) => [...nodes.values()].filter((n) => n.userData.by === id).length,
+  });
 
   // ------------------------------------------------------------------ drawing
   let frame = 0;
@@ -87,6 +90,10 @@ function createView(host, { onSpeed, onWork } = {}) {
   };
 
   function tick(now) {
+    if (!host.clientWidth) { // hidden: the resizer wakes it up
+      frame = 0;
+      return;
+    }
     if (calm && now - last < CALM_MS) {
       frame = requestAnimationFrame(tick);
       return;
@@ -173,8 +180,8 @@ function createView(host, { onSpeed, onWork } = {}) {
     return { all, model, backdrop };
   }
 
-  function frameAll(smooth) {
-    frameBox(subject().model, smooth);
+  function frameAll() {
+    frameBox(subject().model);
   }
 
   function frameBox(box, smooth) {
@@ -201,10 +208,18 @@ function createView(host, { onSpeed, onWork } = {}) {
     if (!node) return;
     touched = false;
     frameBox(node.userData.box, true);
-    held = true;
     effects.finish(node);
     effects.build(node);
     wake();
+  }
+
+  /** Puts the camera at the part an agent is on: only ever on the person's press. */
+  function goTo(agent) {
+    const node = crew.where(agent);
+    if (!node) return;
+    placed = true;
+    frameBox(node.userData.box);
+    canvas.focus({ preventScroll: true });
   }
 
   function setSpeed(next) {
@@ -397,7 +412,9 @@ function createView(host, { onSpeed, onWork } = {}) {
       if (!grid || next > size * 1.5 || next < size / 1.5) setGrid(next);
       size = next;
     }
-    if (nodes.size && !touched && !held) frameAll(!first);
+    if (!placed && !touched) frameAll();
+    if (nodes.size && !snap.pending) placed = true;
+    crew.drawList();
     wake();
   }
 
@@ -493,7 +510,7 @@ function createView(host, { onSpeed, onWork } = {}) {
 
   return {
     apply, setAgents, setColors, dispose, replay, showPart,
-    frameAll: () => { held = false; frameAll(false); },
+    frameAll,
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus: () => canvas.focus({ preventScroll: true }),
     known: () => [...geometries.keys(), ...textures.keys()],

@@ -265,28 +265,39 @@ def feed(base: Path, known: list[str] | None = None, since: str = "") -> dict[st
 
 
 def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: str = "") -> dict[str, Any]:
-    """The headless runs of a crew ({chat, name, base} each) as one scene. Never raises."""
+    """The headless runs of a crew ({chat, name, base, lead} each) as one scene. Never raises.
+    Runs one chat has side by side are its sub-agents; ``lead`` is who the chat itself works for."""
     try:
         now, runs, bases = time.time(), [], []
+        own: dict[str, str] = {}  # chat -> the id of its own row
         for who in crew:
             rows = side_by_side(who["base"])
             if rows:
                 bases.append(who["base"])
+            own[who["chat"]] = f"{who['chat']}#0" if len(rows) == 1 else who["chat"]
             for n, (path, start, at) in enumerate(sorted(rows, key=lambda r: r[1])):
                 head = _head(path)
                 script = str(head.get("script") or "")
                 runs.append({
                     "id": f"{who['chat']}#{n}", "start": start, "at": at, "head": head, "stem": path.stem, "script": script,
-                    "name": script.removesuffix(".py") if len(rows) > 1 and script else who["name"] or script.removesuffix(".py"),
+                    "name": str(head.get("agent") or "") or (
+                        script.removesuffix(".py") if len(rows) > 1 and script else who["name"] or script.removesuffix(".py")),
+                    "lead": who.get("lead") if len(rows) == 1 else {
+                        "id": who["chat"], "name": who["name"] or "Your terminal", "lead": who.get("lead")},
                     "running": not head.get("done") and now - at < QUIET_S,
                 })
         if not runs:
             return {"ok": False, "error": "This run shows nothing yet"}
         runs.sort(key=lambda r: r["at"], reverse=True)
         rev = hashlib.blake2b("|".join(sorted(f"{r['stem']}:{r['head']['rev']}" for r in runs)).encode(), digest_size=10).hexdigest()
+        for run in runs:  # a lead that builds too is one row, not two
+            lead = run["lead"]
+            while lead:
+                lead["id"] = own.get(lead["id"], lead["id"])
+                lead = lead.get("lead")
         state = {
             "rev": rev, "running": any(r["running"] for r in runs),
-            "agents": [{"id": r["id"], "name": r["name"], "running": r["running"]} for r in runs],
+            "agents": [{"id": r["id"], "name": r["name"], "running": r["running"], "lead": r["lead"]} for r in runs],
         }
         if since == rev:
             return {"ok": True, "same": True, **state}

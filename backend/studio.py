@@ -38,13 +38,32 @@ def saves_dir() -> Path:
     return Path.home() / "Documents" / "UEFN Ducky Blender"
 
 
-def chat_title(chat: str) -> str:
+_META: dict[str, tuple[float, dict[str, str]]] = {}
+_META_S = 20.0  # the live view asks about every agent more than once a second
+
+
+def chat_meta(chat: str) -> dict[str, str]:
+    """A chat's title, the group it sits in and, for a group, its lead."""
+    at, row = _META.get(chat, (0.0, {}))
+    if row and time.monotonic() - at < _META_S:
+        return row
+    row = {"title": "", "group": "", "lead": "", "is_group": ""}
     try:
         from backend.plugin_api import load_conversation_meta
 
-        return str(getattr(load_conversation_meta(chat), "title", "") or "")
-    except Exception:
-        return ""
+        meta = load_conversation_meta(chat)
+        row = {
+            "title": str(getattr(meta, "title", "") or ""), "group": str(getattr(meta, "parent_conv_id", "") or ""),
+            "lead": str(getattr(meta, "leader_conv_id", "") or ""), "is_group": "1" if getattr(meta, "is_group", False) else "",
+        }
+    except Exception:  # an app without it: no names and no teams
+        pass
+    _META[chat] = (time.monotonic(), row)
+    return row
+
+
+def chat_title(chat: str) -> str:
+    return chat_meta(chat)["title"]
 
 
 def runs(now: float | None = None) -> list[dict[str, Any]]:

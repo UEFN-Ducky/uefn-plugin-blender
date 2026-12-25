@@ -1,6 +1,6 @@
 ---
 description: "Show the person your Blender work live (Watch in 3D): call blender_live_view first, share one item name when several agents build one model, and load the watcher in every headless blender -b run, background script or job runner"
-keywords: "headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, team, multi agent, same model, cursor"
+keywords: "headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor"
 metadata:
   label: "Live view"
 ---
@@ -11,6 +11,8 @@ The **Watch in 3D** button above the chat opens a look-only 3D view of your scen
 
 The view's title is the `item`. A cursor with your chat's name goes to the part you are on, and the status line says the part's name. So name every object when you create it. In a call that edits existing objects, use their names (`bpy.data.objects["wheel_FL"]`): your cursor goes there while the call runs.
 
+The button stays above your chat until the person closes it, and only they open it again, with `/blender watch` in the chat box. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent.
+
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
 
 ## Open Blender
@@ -19,6 +21,32 @@ Nothing else to do. The view updates after every `blender_execute_blender_code` 
 
 ## Several agents on one model
 
+### Pick the fastest way
+
+Count the parts that can be made without waiting for each other, then take the first row that fits:
+
+| The job | Do it like this |
+|---|---|
+| 1 to 3 simple parts | Alone, one part per call. A helper costs more time than it saves |
+| Many parts you can already describe exactly (sizes, position, style) | **Alone, in parallel:** one script per part, up to 4 headless runs at once. Fastest and cheapest: no second agent has to read anything |
+| Big parts that each need their own looking, judging and fixing (body, interior, engine) | **One sub-agent per part**, at most as many as there are such parts |
+| Several such areas that are big themselves | **Agents with their own sub-agents:** one lead per area, each lead splits its area by this same table |
+
+- Agents and teams come from UEFN Ducky itself (`skill_read_subskill("ducky", "groups_and_lanes")`). The Blender tools only show them: a team's agents share one view by themselves, sub-agents listed under their lead.
+- **One sub-agent, one part, then it ends.** Its task names: the `item`, its part names, origin, units, exact place and size, the points where it meets other parts, the style, and the file to save. It saves its `.blend`, answers with the path and the part names, and stops. Its parts stay in the view.
+- Make the plan and the shared sizes **before** anyone starts, then start everyone at once. The lead builds a part too instead of waiting.
+- Mirrored and repeated parts are never a task: build one, instance the rest in the final scene.
+- Each Blender run needs memory: more than 4 at once on one PC is usually slower, not faster.
+
+A cursor's name is the chat's name. Parallel runs of one agent are named after their script; set `DUCKY_AGENT` to give one a better name:
+
+```powershell
+$env:DUCKY_AGENT = "Front wheel"
+blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python front_wheel.py
+```
+
+### Rules for sharing a model
+
 Every agent calls `blender_live_view` with the **same `item`**. The person sees everybody's parts in one scene, each part glowing in its agent's color. The answer lists the others in `same_item_agents`; empty means nobody else used that name yet.
 
 1. **Split first.** One agent owns each part. Write down which parts each agent makes, the shared origin, the units and the sizes where parts meet.
@@ -26,7 +54,7 @@ Every agent calls `blender_live_view` with the **same `item`**. The person sees 
 3. **Object names are unique over the whole team** (`seat_L`, never `Cube`). Two runs with the same name in the same place, or with the same shape, count as one part, and the newest version shows.
 4. **All in the open Blender, or all headless.** The view shows one or the other. In the open Blender calls run one after another, so short calls let the others work. Headless agents work at the same time: that is faster for big models.
 5. Headless: each agent has its own script and its own `.blend`, and never saves over another agent's file. One agent appends all the files into the final scene at the end.
-6. One agent running several scripts at once gets a cursor per script, named after the script: call it `front_wheel.py`, not `job2.py`.
+6. Name scripts after their part: `front_wheel.py`, not `job2.py`.
 
 ## Headless runs
 

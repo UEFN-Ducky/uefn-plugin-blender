@@ -214,6 +214,80 @@ def test_every_agent_has_a_named_cursor_on_its_own_part(page) -> None:
     page.wait_for_function("window.__view.stats().cursors.length === 0")
 
 
+def _team(page) -> None:
+    snap = {**cube_snapshot("run:1", objects=2), "running": True, "name": "Hypercar", "agents": [
+        {"id": "s", "name": "Seat <b>ducky", "running": True, "lead": {"id": "a", "name": "Interior ducky", "lead": None}},
+        {"id": "w", "name": "Wheel ducky", "running": False, "lead": None}]}
+    snap["objects"][0]["by"], snap["objects"][1]["by"] = "s", "w"
+    snap["objects"][1]["matrix"][12] = 40
+    page.evaluate("s => { window.__snap = s; window.__reply = (p) => p.since === window.__snap.rev ? {...window.__snap, same: true} : window.__snap; }", snap)
+    page.evaluate("activity('look', 'c1', {source: 'headless'})")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects === 2")
+
+
+def test_the_list_shows_sub_agents_under_their_lead_and_go_takes_the_person_there(page) -> None:
+    _team(page)
+    rows = page.locator(".dbl-agent")
+    assert rows.locator("b").all_inner_texts() == ["Interior ducky", "Seat <b>ducky", "Wheel ducky"]
+    assert rows.locator("small").all_inner_texts() == ["Leads 1 agent", "Working on Cube0", "Made 1 part"]
+    left = [rows.nth(i).locator("i").bounding_box()["x"] for i in range(3)]
+    assert left[1] > left[0] == left[2]
+    assert rows.nth(0).locator(".dbl-go").is_hidden(), "nothing to go to"
+    before = _camera(page)
+    rows.nth(2).locator(".dbl-go").click()
+    assert _camera(page)[0] > before[0] + 5, "right at the wheel"
+    page.click(".dbl-agents__head")
+    assert rows.first.is_hidden()
+
+
+def test_the_camera_never_moves_by_itself_and_a_marker_points_to_work_out_of_sight(page) -> None:
+    _team(page)
+    page.wait_for_timeout(300)
+    before = _camera(page)
+    page.evaluate("""() => { const s = structuredClone(window.__snap); s.rev = 'run:2'; s.meshes = {};
+        s.objects.push({...s.objects[0], id: 'far_wheel', by: 's', matrix: [1,0,0,0, 0,1,0,0, 0,0,1,0, -900,0,0,1]}); window.__snap = s; }""")
+    page.wait_for_function("window.__view.stats().objects === 3")
+    marker = page.locator(".dbl-marker:visible")
+    marker.filter(has_text="far_wheel").wait_for()
+    page.wait_for_timeout(1500)
+    assert _camera(page) == before, "new parts, big or far, never move the person"
+    m, s = marker.bounding_box(), page.locator(".dbl-stage").bounding_box()
+    assert s["x"] <= m["x"] < s["x"] + 60 and m["y"] >= s["y"], "at the left border: the part is on the left"
+    marker.click()
+    assert _camera(page)[0] < -800
+    page.wait_for_function("window.__view.stats().cursors[0].away === false")
+
+
+def test_the_button_stays_with_its_chat_until_closed_and_the_command_brings_it_back(page) -> None:
+    page.evaluate("activity('done')")
+    pill, box = page.locator(".dbl-pill"), page.locator("#t")
+    pill.wait_for()
+    page.reload()
+    pill.wait_for()  # the app was restarted
+    page.evaluate("document.querySelector('.editor-tab').dataset.tabId = 'chat:other'")
+    pill.wait_for(state="hidden")  # never over a chat that has nothing to do with Blender
+    page.evaluate("document.querySelector('.editor-tab').dataset.tabId = 'chat:c1'")
+    pill.wait_for()
+    page.click(".dbl-off")
+    page.evaluate("activity('start')")
+    page.wait_for_timeout(400)
+    assert pill.is_hidden(), "closed is closed, also when the agent goes on"
+    page.evaluate("""() => { window.sent = []; const t = document.getElementById('t'); t.className = 'chat-pane-textarea';
+        t.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.sent.push(t.value); }); }""")
+    box.fill("/blender watch")
+    box.press("Enter")
+    page.locator(".dbl-panel").wait_for()
+    assert box.input_value() == "" and page.evaluate("window.sent") == [], "the agent never gets the command"
+    box.fill("/blender make a car")
+    box.press("Enter")
+    assert page.evaluate("window.sent") == ["/blender make a car"]
+    box.fill("/blender close")
+    box.press("Enter")
+    page.locator(".dbl-panel").wait_for(state="hidden")
+    assert pill.is_hidden()
+
+
 def test_the_cursor_goes_to_the_part_during_a_call_in_the_open_blender(page) -> None:
     _open(page, cube_snapshot(objects=3))
     page.wait_for_function("window.__view.stats().building === 0")

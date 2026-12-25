@@ -339,6 +339,7 @@ class _Feed:
         self.head = {}
         scripts = [sys.argv[i + 1] for i, a in enumerate(sys.argv[:-1]) if a in ("--python", "-P")]
         self.script = os.path.basename(scripts[-1]) if scripts else ""
+        self.agent = os.environ.get("DUCKY_AGENT", "").strip()[:60]  # the name on the cursor
         self._tidy()
 
     def _tidy(self) -> None:
@@ -366,7 +367,7 @@ class _Feed:
                     self.known.seen.add(key)
                 self.head, self.owed = shot.head(), False
             self.rev += 1
-            head = {**self.head, "rev": self.rev, "script": self.script, "done": done, "at": time.time()}
+            head = {**self.head, "rev": self.rev, "script": self.script, "agent": self.agent, "done": done, "at": time.time()}
             self._write(self.runs / (_view().run + ".json"), json.dumps(head).encode())
         except Exception as exc:  # noqa: BLE001 - watching never breaks the build
             print("[uefn-ducky] live view:", exc)

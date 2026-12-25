@@ -97,8 +97,9 @@ def _announce(phase: str, summary: str = "", *, chat: str | None = None, source:
     try:
         chat = _calling_chat() if chat is None else chat
         name = studio.chat_title(chat) if chat else ""
+        lead = crew.lead_of(chat)
         if phase != "look":
-            _crew[chat] = {"name": name, "running": phase == "start", "parts": parts or [], "at": time.time()}
+            _crew[chat] = {"name": name, "running": phase == "start", "parts": parts or [], "lead": lead, "at": time.time()}
         try:
             from backend.plugin_api import push_ui_event
         except ImportError:  # app older than backend.plugin_api
@@ -110,6 +111,8 @@ def _announce(phase: str, summary: str = "", *, chat: str | None = None, source:
             "conv_id": chat,
             "name": name,
             "item": crew.item_of(_folder, chat) if _folder else "",
+            "lead": lead,
+            "watchers": crew.watchers(_folder, chat)[1:] if _folder else [],
             "parts": parts or [],
             "live": live,
             "phase": phase,
@@ -414,10 +417,11 @@ def register(api) -> None:
         them: the app no longer calls it on its own (Dec 25 2026: the button never showed)."""
         _find_headless_runs()
         now, seen = time.time(), {}
-        for chat, local in {"": None, **live_view.sandboxes(live_view.sandbox_roots())}.items():
+        boxes = live_view.sandboxes(live_view.sandbox_roots())
+        for chat, local in {"": None, **boxes}.items():
             run = live_view.newest_run(live_view.feed_dir(local))
             if run and now - run[1] < live_view.QUIET_S:
-                for mate in crew.mates(_folder, chat):  # everyone on the item can watch it
+                for mate in crew.watchers(_folder, chat, boxes):
                     seen[mate] = max(run[1], seen.get(mate, 0.0))
         return {"ok": True, "runs": [
             {"chat": c, "at": int(at * 1000), "name": studio.chat_title(c) if c else "", "item": crew.item_of(_folder, c)}
@@ -425,10 +429,22 @@ def register(api) -> None:
 
     api.register_panel_rpc("live_runs", _live_runs)
 
-    def _show(chat: str) -> None:
-        """Puts the button above the chat, on what it built last: the open Blender or a headless run."""
+    def _built_last(chat: str) -> tuple[bool, float]:
+        """Whether the chat last built headless (else in the open Blender), and when."""
         at = crew.newest(_folder, chat) if chat else 0.0
-        headless = at > _crew.get(chat, {}).get("at", 0.0)
+        return at > _crew.get(chat, {}).get("at", 0.0), at
+
+    def _live_source(chat: str = "") -> dict[str, Any]:
+        """What /blender watch opens for a chat."""
+        _find_headless_runs()
+        return {"ok": True, "source": "headless" if _built_last(chat)[0] else "open",
+                "name": studio.chat_title(chat), "item": crew.item_of(_folder, chat)}
+
+    api.register_panel_rpc("live_source", _live_source)
+
+    def _show(chat: str) -> None:
+        """Puts the button above the chat, on what it built last."""
+        headless, at = _built_last(chat)
         _announce("look", chat=chat, source="headless" if headless else "open", live=time.time() - at < live_view.QUIET_S)
 
     def _studio() -> dict[str, Any]:
@@ -504,7 +520,7 @@ def register(api) -> None:
         watch with it, and headless_seen: whether such a run of this chat is really being shown."""
         chat = _calling_chat()
         item = crew.set_item(_folder, chat, item)
-        mates = [c for c in crew.mates(_folder, chat) if c != chat]
+        mates = crew.mates(_folder, chat, live_view.sandboxes(live_view.sandbox_roots()))[1:]
         _find_headless_runs()
         # The chat's own runs only: a teammate's must not hide that this one's watcher is missing.
         local = live_view.sandboxes(live_view.sandbox_roots()).get(chat)
@@ -513,7 +529,7 @@ def register(api) -> None:
         _show(chat)
         return _dumps({
             "ok": True,
-            "button": "Watch in 3D now floats above this chat.",
+            "button": "Watch in 3D now floats above this chat. The person closed it? /blender watch brings it back: never reopen it yourself.",
             "open_blender": "blender_execute_blender_code shows up by itself after every call: one part per call.",
             "headless": _HEADLESS_HINT,
             "headless_seen": seen,
