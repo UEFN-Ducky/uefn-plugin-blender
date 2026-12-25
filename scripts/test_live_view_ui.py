@@ -38,6 +38,13 @@ window.activity = (phase, conv = "c1", extra = {}) => window.__uefnPanelPush(
   {type: "blender_activity", plugin_id: "blender", conv_id: conv, phase, summary: "", at: Date.now(), ...extra});
 </script><script src="/ui/boot.js?t=1"></script>"""
 
+# A real pointer lock moves the PC's own mouse to the top left, even from a headless browser.
+FAKE_POINTER_LOCK = """(() => { let locked = null;
+  const set = (el) => { locked = el; setTimeout(() => document.dispatchEvent(new Event("pointerlockchange")), 0); };
+  Object.defineProperty(Document.prototype, "pointerLockElement", {configurable: true, get: () => locked});
+  Element.prototype.requestPointerLock = function () { set(this); return Promise.resolve(); };
+  Document.prototype.exitPointerLock = () => set(null); })()"""
+
 
 def cube_snapshot(rev: str = "1:1", x: float = 0.0, objects: int = 1) -> dict:
     b64 = lambda raw: base64.b64encode(raw).decode()  # noqa: E731
@@ -90,6 +97,7 @@ def page():
             except sync_api.Error:
                 pytest.skip("no Microsoft Edge")
             tab = browser.new_page(viewport={"width": 1100, "height": 800})
+            tab.add_init_script(FAKE_POINTER_LOCK)
             errors: list[str] = []
             tab.on("pageerror", lambda e: errors.append(str(e)))
             tab.goto(f"http://127.0.0.1:{server.server_address[1]}/")
@@ -478,7 +486,7 @@ def test_the_pointer_is_gone_while_flying_and_back_where_it_was_pressed(page) ->
     stage = page.locator(".dbl-stage").bounding_box()
     page.mouse.move(stage["x"] + 200, stage["y"] + 200)
     page.mouse.down(button="right")
-    # The browser puts a locked pointer back where it was: the lock is all there is to check.
+    # A browser puts a really locked pointer back where it was: asking for the lock is all there is to check.
     page.wait_for_function("document.pointerLockElement === document.querySelector('.dbl-stage canvas')")
     assert page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "none"
     page.mouse.move(stage["x"] + 260, stage["y"] + 220, steps=3)
