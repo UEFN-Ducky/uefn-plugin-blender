@@ -183,6 +183,18 @@ def test_a_headless_run_is_read_by_chat_and_never_waits_for_the_open_blender(pag
     first = page.evaluate("window.__calls[0][1]")
     assert (first["source"], first["chat"]) == ("headless", "c1")
     page.wait_for_function("document.querySelector('.dbl-status').textContent === 'Built by car.py'")
+    page.evaluate("activity('look', 'c1')")  # a blender_status call: the view stays on the run
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.__calls.at(-1)[1].source") == "headless"
+
+
+def test_a_working_chat_finds_its_headless_run_with_no_push_at_all(page) -> None:
+    page.evaluate("window.__reply = () => ({ok: true, runs: [{chat: 'c1', at: Date.now()}]})")
+    page.wait_for_timeout(6500)
+    assert page.evaluate("window.__calls.length") == 0, "an idle chat never wakes the plugin"
+    page.evaluate("document.querySelector('.chat-pane-root').classList.add('chat-pane-root--running')")
+    page.locator(".dbl-pill.is-running").wait_for(timeout=9000)
+    assert page.evaluate("window.__calls[0][0]") == "live_runs"
 
 
 def test_flying_moves_the_camera_and_nothing_else(page) -> None:

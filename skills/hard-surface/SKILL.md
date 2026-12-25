@@ -15,6 +15,8 @@ metadata:
 
 # Hard Surface Artist
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Production hard surface modeling with manufacturing logic. Readable surfaces. Clean modifier stacks. MCP-first.
 
 ## When to Use

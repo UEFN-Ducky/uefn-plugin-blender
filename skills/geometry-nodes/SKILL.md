@@ -15,6 +15,8 @@ metadata:
 
 # Geometry Nodes
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Reusable procedural systems. Parametric assets. Performance-aware instancing.
 
 ## When to Use

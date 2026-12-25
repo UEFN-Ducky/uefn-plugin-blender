@@ -1,7 +1,7 @@
 {
   "id": "blender",
   "kind": "plugin",
-  "version": "1.0.46",
+  "version": "1.0.47",
   "label": "Blender",
   "description": "Requires Blender 5.1+ (4.x will not connect). Control Blender for 3D modeling and export to UEFN via the official Blender MCP add-on — installed and started automatically. Socket is fixed to localhost:9876.",
   "min_app_version": "1.2.357",
@@ -14,6 +14,7 @@
       "category": "blender",
       "intent_pattern": "\\b(blender|mesh|fbx|glb|gltf|bpy|polycount|3d\\s*model)\\b",
       "plan_tools": [
+        "blender_live_view",
         "blender_status",
         "blender_get_scene_info",
         "blender_get_object_info",

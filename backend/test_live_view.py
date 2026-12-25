@@ -157,6 +157,15 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     api.probe()
     api.probe()
     assert [(e["conv_id"], e["source"], e["phase"]) for e in pushed] == [("chat-1", "headless", "look")]
+    # The window finds it by asking, with no connection check at all.
+    assert [r["chat"] for r in api.rpcs["live_runs"]()["runs"]] == ["chat-1"]
+    # The agents' tool: shows the button in the asking chat and says whether its run is seen.
+    pushed.clear()
+    told = json.loads(api.tools["blender_live_view"]())
+    assert told["headless_seen"] is False and "uefn_ducky_live.py" in told["headless"]
+    host._resolve_ask_user_conv_id = lambda: "chat-1"
+    assert json.loads(api.tools["blender_live_view"]())["headless_seen"] is True
+    assert [(e["conv_id"], e["source"]) for e in pushed] == [("chat-9", "open"), ("chat-1", "headless")]
     out = api.rpcs["live_view"](known=[], since="", source="headless", chat="chat-1")
     assert out["ok"] and out["script"] == "car.py" and out["running"] is False
     assert api.rpcs["live_view"](source="headless", chat="../x")["ok"] is False, "only a chat's own sandbox"

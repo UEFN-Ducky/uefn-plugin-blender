@@ -13,6 +13,7 @@
   var LOST_MS = 15 * 1000; // a stopped turn never says "done": ask Blender again after this
   var IDLE_POLL_MS = 1500;
   var HEADLESS_POLL_MS = 700; // reading a headless run's files never holds Blender up
+  var FIND_MS = 6000; // how often a working chat is checked for a headless run
   var GAP = 10;
   var base = ((document.currentScript && document.currentScript.src) || "").replace(/boot\.js.*$/, "");
   var version = ((document.currentScript && document.currentScript.src) || "").replace(/^[^?]*/, "");
@@ -377,6 +378,8 @@
     var id = event.conv_id || "";
     var row = chats[id] || (chats[id] = { at: 0, running: false, since: 0, summary: "", source: "open" });
     row.at = Math.max(row.at, event.at);
+    // Only looking at the open Blender (a status check) never takes the view off a headless run.
+    if (event.phase === "look" && event.source !== "headless" && row.source === "headless") return show();
     if ((event.source || "open") !== row.source) {
       row.source = event.source || "open";
       row.running = false;
@@ -400,6 +403,23 @@
     show();
   }
 
+  /** Headless runs announce nothing themselves. Asked only while a chat on screen works, so an
+   *  idle app never wakes the plugin. */
+  var finding = false;
+  function find() {
+    if (finding || document.hidden || !document.querySelector(".chat-pane-root--running:not(.chat-pane-root--hidden)")) return;
+    finding = true;
+    rpc("live_runs", {}).then(function (out) {
+      finding = false;
+      ((out && out.runs) || []).forEach(function (run) {
+        var row = chats[run.chat];
+        if (row && row.at >= run.at) return;
+        onPush({ type: "blender_activity", conv_id: run.chat, phase: "look", source: "headless", at: run.at });
+      });
+    }, function () { finding = false; });
+  }
+  var findTimer = setInterval(find, FIND_MS);
+
   // The app's push bus keeps a wrapper installed before it, and this one passes every push on.
   var prevPush = window.__uefnPanelPush;
   function panelPush(event) {
@@ -412,6 +432,7 @@
 
   window.__duckyPluginBootCleanups[PID] = function () {
     if (open) closeView();
+    clearInterval(findTimer);
     hideAll();
     chats = {};
     window.removeEventListener("resize", onResize);

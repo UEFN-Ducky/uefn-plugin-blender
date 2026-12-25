@@ -33,6 +33,7 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 
 | Tool | Use |
 |------|-----|
+| `blender_live_view` | **First call of every Blender job.** Shows the person the Watch in 3D button; returns the headless command and whether your headless run is really seen |
 | `blender_status` | Ping + Blender version + open file |
 | `blender_get_scene_info` | **All** objects (name, type, collection, location, dimensions, verts), collections, materials, mode, selection |
 | `blender_get_object_info` | One object: transform, modifiers (with `show_render`), materials, mesh/tri counts, UV layers |
@@ -49,17 +50,21 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 - Renders / bakes may take minutes; wait for the response, never re-issue.
 - **Save before export (HARD).** Save the `.blend` with `bpy.ops.wm.save_as_mainfile(filepath=..., copy=True)` first, then export FBX/GLB in a separate call. Never write a new scene with `bpy.data.libraries.write` (Blender 5.2 crashes in it and the unsaved model is lost). If a call says Blender crashed, rebuild from the last saved `.blend`.
 
-## The person watches live
+## Always show your work live (HARD)
+
+1. **Call `blender_live_view` first**, in every Blender job, before you model anything.
+2. Tell the person once, in one line: "Press **Watch in 3D** above the chat to watch."
+3. Work in the open Blender with `blender_execute_blender_code` unless you need a headless run. Never go headless without the watcher below.
 
 While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.
 
-**Headless runs (HARD).** The view sees a Blender you start yourself (`blender -b`, in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
+**Headless runs.** The view sees a Blender you start yourself (`blender -b`, in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
 
 ```powershell
 blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python build.py
 ```
 
-Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py"`. File missing there: call `blender_status` once, it puts the watcher into this chat's sandbox. In a long script call `bpy.context.view_layer.update()` after each finished part, so the person sees it appear instead of everything at the end.
+Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py"`. `blender_live_view` puts the file there. A job runner or wrapper of your own needs the same extra `--python`. After the first run call `blender_live_view` again: `headless_seen` must be true, else fix the command before going on. In a long script call `bpy.context.view_layer.update()` after each finished part, so the person sees it appear instead of everything at the end.
 
 ## Core loop (every asset)
 
@@ -138,6 +143,7 @@ Ducky bpy + UEFN ship. Load `core` (this file) for the execute contract.
 | Id | When |
 |----|------|
 | `bpy_fundamentals` | bpy data/context/ops model, modes, selection, bmesh, safe scripting |
+| `live_view` | Showing the person your work live, headless `blender -b` runs, job runners, when nothing shows |
 | `scene_organization` | Naming `COL_`/`SM_`/`SK_`/`MAT_`, collections, units, orphan purge |
 | `verify_loop` | Screenshot compare discipline, shading modes, turntables |
 | `topology_fundamentals` | Poles, edge flow, n-gons, density — why shading/deform fails |

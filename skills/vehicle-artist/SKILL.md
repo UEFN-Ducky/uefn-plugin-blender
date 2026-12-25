@@ -15,6 +15,8 @@ metadata:
 
 # Vehicle Artist
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Proportion-driven vehicles. Clear body language. Manufacturing panel flow. Engine-ready LODs.
 
 ## When to Use

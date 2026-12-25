@@ -15,6 +15,8 @@ metadata:
 
 # Creature Artist
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Believable creature design grounded in anatomy. Movement-informed topology. Fantasy with physical plausibility.
 
 ## When to Use

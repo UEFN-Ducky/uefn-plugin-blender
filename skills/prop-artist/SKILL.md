@@ -15,6 +15,8 @@ metadata:
 
 # Prop Artist
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Grounded, readable props. Silhouette first. Real-world scale. Kitbash-friendly parts.
 
 ## When to Use

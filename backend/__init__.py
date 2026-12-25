@@ -101,7 +101,7 @@ _seen_runs: dict[str, float] = {}
 
 def _find_headless_runs() -> None:
     """Announces chats whose headless Blender wrote something new, and puts the watcher into
-    the sandboxes in use. Runs with the header's connection check: a few stat calls."""
+    the sandboxes in use. Asked by the window while a chat works: a few stat calls."""
     feeds = {"": live_view.feed_dir()}
     for chat, local in live_view.sandboxes(live_view.sandbox_roots()).items():
         feeds[chat] = live_view.feed_dir(local)
@@ -376,9 +376,22 @@ def register(api) -> None:
 
     api.register_panel_rpc("live_view", _live_view)
 
+    def _live_runs() -> dict[str, Any]:
+        """Headless runs that wrote something lately. The header's connection check can't find
+        them: the app no longer calls it on its own (Dec 25 2026: the button never showed)."""
+        _find_headless_runs()
+        now, runs = time.time(), []
+        for chat, local in {"": None, **live_view.sandboxes(live_view.sandbox_roots())}.items():
+            run = live_view.newest_run(live_view.feed_dir(local))
+            if run and now - run[1] < live_view.QUIET_S:
+                runs.append({"chat": chat, "at": int(run[1] * 1000)})
+        return {"ok": True, "runs": runs}
+
+    api.register_panel_rpc("live_runs", _live_runs)
+
     @api.tool(name="blender_status", intent=r"\bblender\b")
     def blender_status() -> str:
-        """Ping the official Blender MCP add-on (Blender 5.1+) and report deploy paths."""
+        """Ping the official Blender MCP add-on (Blender 5.1+), report deploy paths and how the person watches live."""
         _announce("look")
         host, port = _host_port()
         warning = needs_upgrade_warning()
@@ -419,6 +432,22 @@ def register(api) -> None:
         except Exception:
             pass
         return _dumps(payload)
+
+    @api.tool(name="blender_live_view", intent=r"\b(blender|watch|live view|headless)\b")
+    def blender_live_view() -> str:
+        """Show the person your Blender work live: puts the Watch in 3D button above this chat. Call it first in
+        every Blender job. Returns the exact command for headless runs (blender -b), which the person can only
+        watch with it, and headless_seen: whether such a run of this chat is really being shown."""
+        chat = _calling_chat()
+        seen = [r for r in _live_runs()["runs"] if r["chat"] == chat]
+        _announce("look", chat=chat, source="headless" if seen else "open")
+        return _dumps({
+            "ok": True,
+            "button": "Watch in 3D now floats above this chat.",
+            "open_blender": "blender_execute_blender_code shows up by itself after every call: one part per call.",
+            "headless": _HEADLESS_HINT,
+            "headless_seen": bool(seen),
+        })
 
     @api.tool(name="blender_redeploy_addon", intent=r"\bblender\b")
     def blender_redeploy_addon() -> str:
@@ -499,7 +528,8 @@ def register(api) -> None:
 
         Contract: `import bpy`; assign a JSON-friendly dict to `result`; print() comes back as stdout;
         no sys.exit / quit. One named object per call (primitive, rename, material, or join) — never a whole
-        asset in one script; the ledger records one revertable row per call.
+        asset in one script; the ledger records one revertable row per call. The person watches each call build live
+        (Watch in 3D). Running blender -b yourself instead? They see nothing unless you use blender_live_view's command.
         """
         _announce("start")
         phase, summary = "error", ""

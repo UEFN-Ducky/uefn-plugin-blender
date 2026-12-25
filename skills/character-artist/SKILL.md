@@ -15,6 +15,8 @@ metadata:
 
 # Character Artist
 
+**Always show it live (HARD):** call `blender_live_view` before you start. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
+
 Production character modeling with animation-ready topology. Anatomy-accurate or intentionally stylized.
 
 ## When to Use
