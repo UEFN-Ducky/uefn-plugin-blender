@@ -37,13 +37,14 @@ const SHINE = {
   [WIRE]: "outgoingLight = fxGlow; diffuseColor.a *= 1.0 + fxPassed() / 0.35;",
 };
 
-export function createBuildEffects(scene, world, accent) {
+/** ``simple(material)``: a cheaper stand-in to play an effect with, so none waits for a shader. */
+export function createBuildEffects(scene, world, accent, simple) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   let running = [];
   const shimmers = new Map(); // agent id -> its shimmer
 
   function sweeping(material, uniforms, mode) {
-    const m = material.clone();
+    const m = simple(material).clone();
     m.onBeforeCompile = (s) => {
       Object.assign(s.uniforms, uniforms);
       s.vertexShader = s.vertexShader
@@ -242,6 +243,7 @@ export function createBuildEffects(scene, world, accent) {
     },
     using: () => [...running, ...shimmers.values()].flatMap((fx) => fx.extras.map((o) => o.geometry)),
     count: () => running.length,
+    shining: () => shimmers.size > 0,
     dispose() {
       running.forEach(end);
       shimmers.forEach(end);

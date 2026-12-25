@@ -4,11 +4,13 @@
  * Built into ui/viewer.min.js by build.mjs; ui/boot.js loads it when the view first opens.
  */
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { createBar } from "./bar.js";
 import { createCrew } from "./crew.js";
+import { bytes } from "./dom.js";
 import { createBuildEffects } from "./effects.js";
+import { createLook } from "./look.js";
 import { createNotes } from "./notes.js";
+import { graphMaterial, layerName } from "./shader.js";
 
 const MOVE = {
   KeyW: [0, 0, -1], ArrowUp: [0, 0, -1], KeyS: [0, 0, 1], ArrowDown: [0, 0, 1],
@@ -22,7 +24,6 @@ const LOOK = 0.0032;
 const CALM_MS = 30; // with only cursors moving, about 30 pictures a second spare the PC
 const IDENTITY = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
 
-const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
 /** Blender's own starting cube, which nobody built. */
@@ -30,11 +31,14 @@ const untouched = ({ objects: [o, more] }) =>
   Boolean(o) && !more && o.id === "Cube" && o.materials[0] === "Material" && String(o.matrix) === IDENTITY;
 
 /** ``chat()``: {id, name} of the chat notes go to at first. ``onSend(notes)`` delivers them.
- *  ``key``: views with the same key share their unsent notes. */
-function createView(host, { onWork, onSend, chat, key = "" } = {}) {
-  const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
-  renderer.setClearAlpha(0);
-  renderer.toneMapping = THREE.NeutralToneMapping;
+ *  ``key``: views with the same key share their unsent notes. ``getLook(settings)``: the plugin's
+ *  ``live_look``, Blender's light and screen colors. ``getPiece(key, at)``: its ``live_piece``, the
+ *  next bytes of a mesh or picture too big for one reply. */
+let light = "studio"; // the pick stays for the next view
+
+function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } = {}) {
+  const renderer = new THREE.WebGLRenderer({ powerPreference: "high-performance" });
+  renderer.setClearColor(0x000000, 0);
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
   canvas.setAttribute("aria-label", "3D view of the Blender scene. Hold the right mouse button and use W A S D to fly.");
@@ -42,18 +46,10 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   host.appendChild(canvas);
 
   const scene = new THREE.Scene();
-  const room = new RoomEnvironment();
-  const pmrem = new THREE.PMREMGenerator(renderer);
-  const env = pmrem.fromScene(room, 0.04);
-  scene.environment = env.texture;
-  scene.environmentIntensity = 0.7;
+  const looks = createLook(renderer, scene);
   const camera = new THREE.PerspectiveCamera(60, 1, 0.01, 1000);
   camera.rotation.order = "YXZ";
   scene.add(camera);
-  const sun = new THREE.DirectionalLight(0xffffff, 1.6);
-  sun.position.set(-1.5, 2.5, 2);
-  camera.add(sun, sun.target); // follows the camera, so no side is ever black
-  sun.target.position.set(0, 0, -1);
 
   const world = new THREE.Group();
   world.rotation.x = -Math.PI / 2; // Blender is Z up
@@ -62,10 +58,11 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
 
   const geometries = new Map();
   const textures = new Map();
-  const materials = new Map(); // name -> {json, solid, wire}
+  const copies = new WeakMap(); // texture -> the same picture with other wrapping
+  const materials = new Map(); // name -> {json, quick, exact, ready}
+  const quickOf = new WeakMap(); // an exact material -> its simple stand-in
   const nodes = new Map(); // object id -> THREE.Mesh
   const plain = new THREE.MeshStandardMaterial({ color: 0xcccccc, roughness: 0.6, side: THREE.DoubleSide });
-  let grid = null;
   let accent = new THREE.Color(0xffffff);
   let glide = null; // where the camera is heading while the person hasn't taken it
   let born = 0;
@@ -78,7 +75,7 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
 
   let crewList = [];
   let crew = null;
-  const effects = createBuildEffects(scene, world, (node) => crew?.color(node.userData.by) || accent);
+  const effects = createBuildEffects(scene, world, (node) => crew?.color(node.userData.by) || accent, (m) => quickOf.get(m) || m);
   crew = createCrew(host, camera, effects, {
     onWork, onGo: goTo,
     made: (id) => [...nodes.values()].filter((n) => n.userData.by === id).length,
@@ -90,6 +87,8 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     onFit: () => { frameAll(); focus(); },
     onReplay: () => { replay(); focus(); },
     onSpeed: setSpeed,
+    light,
+    onLight: (name) => { light = name; askLook(); },
   });
   const notes = createNotes(host, bar, {
     camera, world, canvas, key, chat, wake, look, onSend,
@@ -98,7 +97,7 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     people: () => crew.people(),
     draw: () => {
       camera.updateMatrixWorld();
-      renderer.render(scene, camera);
+      looks.render(camera);
     },
   });
 
@@ -106,8 +105,10 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   let frame = 0;
   let last = 0;
   let calm = false;
+  let changed = true; // since the last frame: the picture starts over instead of getting smoother
   function wake() {
     calm = false;
+    changed = true;
     if (!frame && !disposed) {
       last = performance.now();
       frame = requestAnimationFrame(tick);
@@ -139,7 +140,10 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
       }
       moving = true;
     }
-    if (effects.step(now)) moving = true;
+    if (effects.step(now)) {
+      moving = true;
+      looks.shadows();
+    }
     const far = camera.position.length() + reach * 4;
     camera.near = Math.max(size / 4000, 0.0005);
     camera.far = Math.max(far, 10);
@@ -147,9 +151,10 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     camera.updateMatrixWorld();
     const crewed = crew.step(now, dt);
     notes.step();
-    renderer.render(scene, camera);
-    calm = crewed && !moving;
-    if (moving || crewed) frame = requestAnimationFrame(tick);
+    const more = looks.render(camera, !changed && !moving && !effects.shining());
+    changed = false;
+    calm = crewed && !moving && !more;
+    if (moving || crewed || more) frame = requestAnimationFrame(tick);
   }
 
   const resizer = new ResizeObserver(() => {
@@ -161,6 +166,25 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     wake();
   });
   resizer.observe(host);
+
+  // --------------------------------------------------------------------- look
+  let settings = {}, asked = "", again = 0;
+  /** Blender makes each look once per PC, in a few seconds: ask until it is there. */
+  function askLook() {
+    const want = JSON.stringify({ ...settings, light });
+    if (!getLook || disposed || want === asked) return;
+    asked = want;
+    clearTimeout(again);
+    const ask = () => getLook(JSON.parse(want)).then((look) => {
+      if (disposed || want !== asked) return;
+      if (look?.pending) again = setTimeout(ask, 1000);
+      else if (look?.ok) {
+        looks.set(look);
+        wake();
+      }
+    }, () => { asked = ""; }); // the next change of the scene asks again
+    ask();
+  }
 
   // ------------------------------------------------------------------- camera
   const keys = new Set();
@@ -357,13 +381,53 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     canvas.style.cursor = CURSORS[tool];
   }
 
+  // ------------------------------------------------------- what comes in pieces
+  const coming = new Map(); // key -> what the plugin said about it
+  let latest = null; // the last snapshot, shown again once a big part of it is here
+
+  /** Fetches a mesh of millions of triangles, or a huge picture, next to everything else. */
+  async function fetchBig(key, about) {
+    if (coming.has(key) || !getPiece) return;
+    coming.set(key, about);
+    try {
+      const all = new Uint8Array(about.size);
+      for (let at = 0; at < about.size;) {
+        const got = await getPiece(key, at);
+        if (disposed) return;
+        if (!got?.ok || !got.data) throw new Error(got?.error || "That part is gone");
+        const part = bytes(got.data);
+        all.set(part, at);
+        at += part.length;
+      }
+      if (key.startsWith("img:")) textures.set(key, texture({ ...about, raw: all }));
+      else {
+        let at = 0;
+        const cut = (length) => all.buffer.slice(at, at += length);
+        const mesh = { ...about, pos: cut(about.verts * 12), nor: cut(about.verts * 8), idx: cut(about.tris * 12) };
+        about.layers.forEach((l, i) => { mesh[`layer${i}`] = cut(about.verts * l.width * (l.half ? 2 : 4)); });
+        geometries.set(key, geometry(mesh));
+      }
+      coming.delete(key);
+      if (latest) apply(latest);
+    } catch {
+      coming.delete(key); // gone meanwhile: the scene has moved on, and its next change brings the new one
+    }
+  }
+  const buffer = (data) => (typeof data === "string" ? bytes(data).buffer : data);
+
   // -------------------------------------------------------------------- scene
   function geometry(mesh) {
     const g = new THREE.BufferGeometry();
-    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(bytes(mesh.pos).buffer), 3));
-    g.setAttribute("normal", new THREE.BufferAttribute(new Int8Array(bytes(mesh.nor).buffer), 4, true));
+    g.setAttribute("position", new THREE.BufferAttribute(new Float32Array(buffer(mesh.pos)), 3));
+    const nor = buffer(mesh.nor); // a run from before the plugin's update has coarser ones
+    g.setAttribute("normal", new THREE.BufferAttribute(mesh.layers ? new Int16Array(nor) : new Int8Array(nor), 4, true));
     if (mesh.uvs) g.setAttribute("uv", new THREE.BufferAttribute(new Float32Array(bytes(mesh.uvs).buffer), 2));
-    g.setIndex(new THREE.BufferAttribute(new Uint32Array(bytes(mesh.idx).buffer), 1));
+    (mesh.layers || []).forEach(({ names, width, half }, i) => {
+      const raw = buffer(mesh[`layer${i}`]);
+      const data = half ? new THREE.Float16BufferAttribute(new Uint16Array(raw), width) : new THREE.BufferAttribute(new Float32Array(raw), width);
+      for (const [kind, name] of names) g.setAttribute(layerName(kind, name), data);
+    });
+    g.setIndex(new THREE.BufferAttribute(new Uint32Array(buffer(mesh.idx)), 1));
     for (const [start, count, slot] of mesh.groups) g.addGroup(start, count, slot);
     g.computeBoundingBox();
     g.computeBoundingSphere();
@@ -371,40 +435,99 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   }
 
   function texture(img) {
-    const t = new THREE.DataTexture(bytes(img.rgba), img.w, img.h);
+    const t = img.file ? new THREE.Texture() : new THREE.DataTexture(bytes(img.rgba), img.w, img.h);
+    if (img.file) {
+      createImageBitmap(new Blob([img.raw || bytes(img.data)]), { imageOrientation: "flipY", premultiplyAlpha: "none", colorSpaceConversion: "none" }).then((bitmap) => {
+        if (disposed) return bitmap.close();
+        t.image = bitmap; // its copies share the same source
+        for (const c of [t, ...(copies.get(t) || [])]) c.needsUpdate = true;
+        wake();
+      }, () => { /* a broken picture stays black */ });
+      t.flipY = false;
+      t.premultiplyAlpha = false;
+    }
     t.colorSpace = img.srgb ? THREE.SRGBColorSpace : THREE.NoColorSpace;
     t.wrapS = t.wrapT = THREE.RepeatWrapping;
     t.magFilter = THREE.LinearFilter;
     t.minFilter = THREE.LinearMipmapLinearFilter;
     t.generateMipmaps = true;
-    t.anisotropy = 4;
-    t.needsUpdate = true;
+    t.anisotropy = 16;
+    if (!img.file) t.needsUpdate = true;
+    return t;
+  }
+
+  /** One picture with the wrapping and filter a node asks for; all of them share the pixels. */
+  function picture(key, wrapping, nearest) {
+    const base = textures.get(key);
+    if (!base) return null;
+    const known = [base, ...(copies.get(base) || [])].find((c) => c.wrapS === wrapping && (c.magFilter === THREE.NearestFilter) === nearest);
+    if (known) return known;
+    const loaded = base.version > 0, t = base.clone();
+    if (!loaded) t.version = 0; // nothing to upload before the picture is there
+    t.wrapS = t.wrapT = wrapping;
+    if (nearest) t.magFilter = THREE.NearestFilter;
+    copies.set(base, [...(copies.get(base) || []), t]);
     return t;
   }
 
   function setMaterial(name, m) {
-    const map = m.image ? textures.get(m.image) || null : null;
-    const json = JSON.stringify(m) + Boolean(map);
-    let row = materials.get(name);
-    if (row?.json === json) return;
-    if (!row) {
-      row = { solid: new THREE.MeshStandardMaterial({ side: THREE.DoubleSide }) };
-      materials.set(name, row);
-    }
-    row.json = json;
-    row.image = m.image;
-    const s = row.solid;
-    s.color.setRGB(...m.color);
-    s.metalness = m.metal;
-    s.roughness = m.rough;
-    const glow = m.glow || [0, 0, 0];
-    const most = Math.max(1, ...glow); // a strong light keeps its color instead of going white
-    s.emissive.setRGB(...glow.map((c) => c / most));
-    s.map = map;
-    s.opacity = clamp(m.alpha, 0.05, 1);
-    s.transparent = m.alpha < 0.999;
-    s.depthWrite = !s.transparent;
-    s.needsUpdate = true;
+    const images = m.images || (m.image ? [m.image] : []);
+    const json = JSON.stringify(m) + images.map((k) => textures.has(k));
+    const old = materials.get(name);
+    if (old?.json === json) return;
+    const quick = new THREE.MeshStandardMaterial({ side: THREE.DoubleSide });
+    const row = { json, images, quick, exact: null, ready: false };
+    materials.set(name, row);
+    const top = m.graph?.surface ? m.graph.nodes[m.graph.surface.n].i : [];
+    const fixed = (k, other) => { const v = top.find((i) => i.k === k)?.v; return typeof v === "number" ? v : other; };
+    quick.color.setRGB(...m.color);
+    quick.metalness = fixed("Metallic", m.metal);
+    quick.roughness = fixed("Roughness", m.rough);
+    if (m.glow) quick.emissive.setRGB(...m.glow);
+    quick.map = m.image ? textures.get(m.image) || null : null;
+    quick.opacity = clamp(m.alpha * fixed("Alpha", 1), 0.05, 1);
+    quick.transparent = quick.opacity < 0.999;
+    quick.depthWrite = !quick.transparent;
+    if (old) forget(old);
+    if (!m.graph || images.some((k) => coming.has(k))) return; // a big picture is still on its way
+    row.exact = graphMaterial(m, picture);
+    quickOf.set(row.exact, quick);
+    compiling.push(row);
+  }
+
+  function forget(row) {
+    row.gone = true;
+    row.quick.dispose();
+    row.exact?.dispose();
+  }
+
+  /** Exact shaders compile next to the drawing; until one is ready its simple stand-in shows. */
+  const compiling = [];
+  function compile() {
+    const rows = compiling.splice(0).filter((r) => !r.gone);
+    if (!rows.length) return;
+    const samples = new THREE.Group(), shape = new THREE.PlaneGeometry(1, 1);
+    for (const r of rows) samples.add(new THREE.Mesh(shape, r.exact));
+    renderer.setRenderTarget(looks.target);
+    const done = renderer.compileAsync(samples, camera, scene);
+    renderer.setRenderTarget(null);
+    done.then(() => {
+      if (disposed) return;
+      for (const r of rows) r.ready = true;
+      for (const node of nodes.values()) dress(node);
+      wake();
+    }).finally(() => shape.dispose());
+  }
+
+  /** The materials a part wears now. Blender falls back to the last slot when a face names one that is gone. */
+  function dress(node) {
+    const { names, wired, back } = node.userData.wears;
+    const list = names.map((n) => {
+      const row = n && materials.get(n);
+      return row ? (row.ready ? row.exact : row.quick) : plain;
+    });
+    for (const { materialIndex: i } of node.geometry.groups) while (list.length <= i) list.push(list[list.length - 1] || plain);
+    effects.dress(node, back ? list.map(() => faint) : wired ? list.map(() => wire) : list);
   }
 
   const wire = new THREE.MeshBasicMaterial({ color: 0x888888, wireframe: true, transparent: true, opacity: 0.35 });
@@ -414,10 +537,13 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   /** Shows one snapshot, and builds what is new or changed in front of the person. */
   function apply(snap) {
     if (untouched(snap)) snap = { ...snap, objects: [] };
-    for (const [key, img] of Object.entries(snap.images)) textures.set(key, texture(img));
-    for (const [key, mesh] of Object.entries(snap.meshes)) geometries.set(key, geometry(mesh));
+    for (const [key, img] of Object.entries(snap.images)) if (img.later) fetchBig(key, img); else textures.set(key, texture(img));
+    for (const [key, mesh] of Object.entries(snap.meshes)) if (mesh.later) fetchBig(key, mesh); else geometries.set(key, geometry(mesh));
+    latest = { ...snap, images: {}, meshes: {} };
     for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
 
+    if (snap.view) settings = snap.view;
+    askLook();
     const first = nodes.size === 0;
     const added = [];
     const live = new Set();
@@ -431,6 +557,7 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
       if (!node) {
         node = new THREE.Mesh();
         node.matrixAutoUpdate = false;
+        node.castShadow = node.receiveShadow = true;
         world.add(node);
         nodes.set(o.id, node);
         node.userData.born = born++;
@@ -439,10 +566,8 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
       const reshaped = old && old.geometry !== g;
       if (reshaped) effects.finish(node);
       node.geometry = g;
-      const list = o.materials.map((n) => (n && materials.get(n)?.solid) || plain);
-      // Blender falls back to the last slot when a face names one that is gone.
-      for (const { materialIndex: i } of g.groups) while (list.length <= i) list.push(list[list.length - 1] || plain);
-      effects.dress(node, o.wire ? list.map(() => wire) : list);
+      node.userData.wears = { names: o.materials, wired: o.wire, back: false };
+      dress(node);
       const moved = node.userData.stamp !== stamp;
       if (moved || reshaped) {
         node.userData.by = o.by ?? crew.owner(o.id, crewList);
@@ -472,17 +597,21 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
 
     const { all, model, backdrop } = subject();
     // A studio floor must not hide parts laid out under or behind it.
-    for (const node of backdrop) effects.dress(node, node.userData.dress.map(() => faint));
+    for (const node of backdrop) {
+      node.userData.wears.back = true;
+      dress(node);
+    }
     if (!model.isEmpty()) {
       reach = Math.max(all.getSize(new THREE.Vector3()).length(), 0.01);
       const next = Math.max(model.getSize(new THREE.Vector3()).length(), 0.01);
-      if (!grid || next > size * 1.5 || next < size / 1.5) setGrid(next);
       size = next;
+      looks.fit(model);
     }
     if (!placed && !touched) frameAll();
-    if (nodes.size && !snap.pending) placed = true;
+    if (nodes.size && !snap.pending && !coming.size) placed = true;
     crew.drawList();
     notes.paint();
+    compile();
     wake();
   }
 
@@ -512,39 +641,27 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     }
     for (const [name, row] of materials) {
       if (name in snap.materials) continue;
-      row.solid.dispose();
+      forget(row);
       materials.delete(name);
     }
-    const usedImages = new Set([...materials.values()].map((r) => r.image));
+    const usedImages = new Set([...materials.values()].flatMap((r) => r.images));
     for (const [key, t] of textures) {
       if (usedImages.has(key)) continue;
-      t.dispose();
+      drop(t);
       textures.delete(key);
     }
   }
 
-  let gridColor = new THREE.Color(0x808080);
-  function setGrid(diagonal) {
-    if (grid) {
-      scene.remove(grid);
-      grid.geometry.dispose();
-      grid.material.dispose();
-    }
-    const cell = 10 ** Math.round(Math.log10(diagonal / 6));
-    grid = new THREE.GridHelper(cell * 40, 40, gridColor, gridColor);
-    grid.material.transparent = true;
-    grid.material.opacity = 0.28;
-    grid.material.depthWrite = false;
-    scene.add(grid);
+  function drop(t) {
+    for (const c of [t, ...(copies.get(t) || [])]) c.dispose();
+    t.image?.close?.();
   }
 
-  /** Grid and highlight colors, as CSS colors the browser already resolved to rgb(). */
-  function setColors({ line, highlight, agents = [] }) {
-    gridColor = new THREE.Color(line);
+  /** Highlight and agent colors, as CSS colors the browser already resolved to rgb(). */
+  function setColors({ highlight, agents = [] }) {
     accent = new THREE.Color(highlight);
     crew.setPalette([accent, ...agents.map((c) => new THREE.Color(c))]);
     notes.setAccent(accent);
-    if (grid) setGrid(size);
     wake();
   }
 
@@ -558,6 +675,7 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
 
   function dispose() {
     disposed = true;
+    clearTimeout(again);
     cancelAnimationFrame(frame);
     resizer.disconnect();
     effects.dispose();
@@ -565,16 +683,12 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
     bar.dispose();
     crew.dispose();
     for (const g of geometries.values()) g.dispose();
-    for (const t of textures.values()) t.dispose();
-    for (const r of materials.values()) r.solid.dispose();
+    for (const t of textures.values()) drop(t);
+    for (const r of materials.values()) forget(r);
     plain.dispose();
     wire.dispose();
     faint.dispose();
-    grid?.geometry.dispose();
-    grid?.material.dispose();
-    env.dispose();
-    pmrem.dispose();
-    room.dispose();
+    looks.dispose();
     renderer.dispose();
     renderer.forceContextLoss(); // browsers keep only a few WebGL contexts
     canvas.remove();
@@ -584,10 +698,20 @@ function createView(host, { onWork, onSend, chat, key = "" } = {}) {
   return {
     apply, setAgents, setColors, dispose, replay, showPart,
     frameAll,
+    setLook: (look) => { looks.set(look); wake(); },
+    /** Puts the camera at a place, looking at another (for checks against Blender's own pictures). */
+    camera(at, target) {
+      placed = touched = true;
+      camera.position.fromArray(at);
+      camera.lookAt(...target);
+      wake();
+    },
+    /** Nodes the exact shaders could only approximate, per material. */
+    unknown: () => Object.fromEntries([...materials].filter(([, r]) => r.exact?.userData.graph.unknown.length).map(([n, r]) => [n, r.exact.userData.graph.unknown])),
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus,
-    known: () => [...geometries.keys(), ...textures.keys()],
-    stats: () => ({ objects: nodes.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
+    known: () => [...geometries.keys(), ...textures.keys(), ...coming.keys()],
+    stats: () => ({ objects: nodes.size, coming: coming.size, building: effects.count(), cursors: crew.cursors(), ...notes.state(), exact: [...materials.values()].filter((r) => r.ready).length, camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
   };
 }
 

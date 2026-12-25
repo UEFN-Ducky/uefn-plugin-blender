@@ -1,3 +1,5 @@
+export const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+
 export function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;

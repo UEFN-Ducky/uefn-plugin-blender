@@ -18,7 +18,14 @@ const CSS = `
 .dbl-bottom button:focus-visible{outline:2px solid var(--border-focus);outline-offset:1px}
 .dbl-help{display:grid;grid-template-columns:auto 1fr;gap:3px 14px;margin:0;padding:10px 14px;font-size:12px}
 .dbl-help dt{font-weight:600}
-.dbl-help dd{margin:0;color:var(--fg-dim)}`;
+.dbl-help dd{margin:0;color:var(--fg-dim)}
+.dbl-lights{display:grid;grid-template-columns:1fr 1fr;gap:2px;padding:4px}
+.dbl-lights button{min-width:104px;height:30px;padding:0 10px;border:0;border-radius:6px;background:none;color:var(--fg);font:inherit;text-align:left;cursor:pointer}
+.dbl-lights button:hover{background:var(--bg-hover)}
+.dbl-lights button[aria-checked="true"]{background:var(--bg-hover);box-shadow:inset 0 0 0 1px var(--border-light)}`;
+
+/** The lights of Blender's Material Preview (backend/live_view.py LIGHTS). */
+const LIGHTS = ["Forest", "City", "Courtyard", "Interior", "Night", "Studio", "Sunrise", "Sunset"];
 
 const TOOLS = [
   ["select", "Select (V): click a part to light it up and write a note", '<path d="M5 3l14 7-6 2-2 6z"/>'],
@@ -30,7 +37,7 @@ const HELP = [
   ["Right mouse + wheel", "Speed"], ["F", "Show everything"], ["V H C", "Select, Hand, Comment"],
 ];
 
-export function createBar(host, { onTool, onFit, onReplay, onSpeed }) {
+export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, light }) {
   const bottom = el("div", "dbl-bottom");
   bottom.appendChild(el("style", "", CSS));
   const help = el("dl", "dbl-float dbl-help");
@@ -50,6 +57,23 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed }) {
   speed.setAttribute("aria-label", "Flying speed 1x");
   speed.onclick = () => onSpeed(1);
   const helper = iconButton("dbl-helper", "Controls", '<circle cx="12" cy="12" r="9.500"/><path d="M9.400 9.200a2.700 2.700 0 015.200 1c0 1.800-2.600 2.400-2.600 4M12 17.400h.01"/>', () => showHelp(help.hidden));
+  const lights = el("div", "dbl-float dbl-lights");
+  lights.setAttribute("role", "menu");
+  lights.setAttribute("aria-label", "Light");
+  lights.append(...LIGHTS.map((name) => {
+    const b = el("button", "", name);
+    b.type = "button";
+    b.setAttribute("role", "menuitemradio");
+    b.setAttribute("aria-checked", String(name.toLowerCase() === light));
+    b.onclick = () => {
+      for (const o of lights.children) o.setAttribute("aria-checked", String(o === b));
+      onLight(name.toLowerCase());
+      showLights(false);
+      lamp.focus({ preventScroll: true });
+    };
+    return b;
+  }));
+  const lamp = iconButton("dbl-lamp", "Light: the ones of Blender's Material Preview", '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));
   const sep = () => {
     const s = el("span", "dbl-sep");
     s.setAttribute("aria-hidden", "true");
@@ -60,15 +84,22 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed }) {
     iconButton("dbl-fit", "Show everything (F)", '<path d="M3 8V5a2 2 0 012-2h3M16 3h3a2 2 0 012 2v3M21 16v3a2 2 0 01-2 2h-3M8 21H5a2 2 0 01-2-2v-3"/>', onFit),
     speed,
     iconButton("dbl-replay", "Replay the build", '<path d="M3 12a9 9 0 103-6.700L3 8M3 3v5h5"/>', onReplay),
-    sep(), helper);
-  bottom.append(help, bar);
+    sep(), lamp, helper);
+  bottom.append(help, lights, bar);
   host.appendChild(bottom);
 
   function showHelp(on) {
     help.hidden = !on;
     helper.setAttribute("aria-expanded", String(on));
+    if (on) showLights(false);
+  }
+  function showLights(on) {
+    lights.hidden = !on;
+    lamp.setAttribute("aria-expanded", String(on));
+    if (on) showHelp(false);
   }
   showHelp(false);
+  showLights(false);
 
   return {
     bottom, bar,
@@ -79,8 +110,9 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed }) {
     },
     /** Escape: true when it closed something. */
     escape() {
-      if (help.hidden) return false;
+      if (help.hidden && lights.hidden) return false;
       showHelp(false);
+      showLights(false);
       return true;
     },
     dispose: () => bottom.remove(),

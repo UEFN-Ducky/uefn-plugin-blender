@@ -20,7 +20,7 @@ from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
 from . import crew, live_view, studio
-from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, needs_upgrade_warning, plugin_root
+from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, installed_blender_exe, needs_upgrade_warning, plugin_root
 
 log = logging.getLogger("uefn.plugin.blender")
 PLUGIN_ID = "blender"
@@ -411,6 +411,13 @@ def register(api) -> None:
         )
 
     api.register_panel_rpc("live_view", _live_view)
+    def _live_piece(key: str, at: int = 0, source: str = "open", chat: str = "") -> dict[str, Any]:
+        folders = [f["base"] / "blobs" for f in crew.feeds(_folder, chat)] if source == "headless" else [Path(_folder) / "big"]
+        return live_view.piece(folders, key, at)
+
+    api.register_panel_rpc("live_piece", _live_piece)
+    api.register_panel_rpc("live_look", lambda view=None: live_view.look(
+        plugin_root() / "assets" / "live_look.py", installed_blender_exe(), Path(_folder) / "look", view))
 
     def _live_runs() -> dict[str, Any]:
         """Headless runs that wrote something lately. The header's connection check can't find

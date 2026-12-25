@@ -144,7 +144,7 @@ def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     red = page.evaluate("""async (b64) => { const i = new Image(); i.src = "data:image/png;base64," + b64; await i.decode();
         const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0);
         const d = c.getImageData(0, 0, i.width, i.height).data; let n = 0;
-        for (let k = 0; k < d.length; k += 4) if (d[k] > 110 && d[k + 1] < 90 && d[k + 2] < 90) n++;
+        for (let k = 0; k < d.length; k += 4) if (d[k] > d[k + 1] * 1.4 && d[k] > d[k + 2] * 1.4) n++;
         return n / (i.width * i.height); }""", base64.b64encode(shot).decode())
     assert red > 0.03, red
     after = cube_snapshot("1:2", objects=3)
@@ -351,7 +351,7 @@ def test_flying_moves_the_camera_and_nothing_else(page) -> None:
     page.keyboard.press("f")
     assert _camera(page)[:3] == pytest.approx(start[:3], abs=1e-3), "F shows everything again"
     assert page.locator("#t").input_value() == "", "flying never types into the chat"
-    assert {c[0] for c in page.evaluate("window.__calls")} == {"live_view"}, "the view can only read"
+    assert {c[0] for c in page.evaluate("window.__calls")} == {"live_view", "live_look"}, "the view can only read"
 
 
 def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
@@ -504,6 +504,65 @@ def test_the_hand_never_selects_a_drag_never_clicks_and_unsent_notes_are_kept(pa
     page.click(".dbl-count")
     page.locator(".dbl-list .dbl-ghost").click()
     assert _state(page)["notes"] == 0 and page.locator(".dbl-send").is_hidden()
+
+
+def test_a_mesh_too_big_for_one_reply_comes_in_pieces(page) -> None:
+    snap = cube_snapshot(objects=2)
+    mesh = snap["meshes"].pop("mesh:cube")
+    raw = b"".join([base64.b64decode(mesh["pos"]), b"".join(struct.pack("<4h", *(c * 258 for c in struct.unpack_from("4b", base64.b64decode(mesh["nor"]), i * 4))) for i in range(24)),
+                    base64.b64decode(mesh["idx"])])
+    snap["meshes"]["mesh:cube"] = {"verts": 24, "tris": 12, "layers": [], "groups": [[0, 36, 0]], "size": len(raw), "later": True}
+    page.evaluate("""([s, raw]) => { window.__calls = []; window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => { window.__calls.push([m, p]);
+        if (m === 'live_piece') { await new Promise(r => setTimeout(r, 60)); return {ok: true, data: btoa(atob(raw).slice(p.at, p.at + 100))}; }
+        return m !== 'live_view' ? {ok: false} : p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }})}; }""", [snap, base64.b64encode(raw).decode()])
+    page.evaluate("activity('done')")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().coming === 1")
+    page.locator(".dbl-note", has_text="Loading a big model").wait_for()
+    page.wait_for_function("window.__view.stats().objects === 2 && window.__view.stats().coming === 0")
+    assert [c[1]["at"] for c in page.evaluate("window.__calls") if c[0] == "live_piece"] == list(range(0, len(raw), 100))
+    assert page.evaluate("window.__view.parts()") == [{"id": "Cube0", "tris": 12}, {"id": "Cube1", "tris": 12}]
+
+
+def _graph_snapshot() -> dict:
+    """One cube whose color and roughness come from nodes, with one node no view knows."""
+    v = lambda k, value, t="VALUE": {"k": k, "v": value, "t": t}  # noqa: E731
+    n = lambda k, node, out, t="VALUE": {"k": k, "n": node, "s": out, "t": t}  # noqa: E731
+    nodes = [
+        {"t": "TEX_COORD", "p": {}, "i": []},
+        {"t": "TEX_CHECKER", "p": {}, "i": [n("Vector", 0, "Object", "VECTOR"), v("Color1", [0, 0.8, 0, 1], "RGBA"), v("Color2", [0, 0.8, 0, 1], "RGBA"), v("Scale", 2.0)]},
+        {"t": "TEX_NOISE", "p": {"noise_dimensions": "3D", "normalize": True}, "i": [n("Vector", 0, "Object", "VECTOR"), v("Scale", 3.0), v("Detail", 2.0)]},
+        {"t": "NEW_IN_BLENDER_9", "p": {}, "i": [n("Value", 2, "Factor")]},
+        {"t": "BSDF_PRINCIPLED", "p": {}, "i": [n("Base Color", 1, "Color", "RGBA"), n("Roughness", 3, "Value"), v("Coat Weight", 1.0), v("Coat Roughness", 0.1), v("Coat IOR", 1.5)]}]
+    snap = cube_snapshot()
+    snap["materials"]["Red"].update(graph={"nodes": nodes, "surface": {"n": 4, "s": "BSDF", "t": "SHADER"}}, images=[], blend=False, cull=False)
+    snap["view"] = {"transform": "AgX", "look": "None", "exposure": 0, "gamma": 1}
+    return snap
+
+
+def test_blenders_nodes_become_the_shader_and_the_light_can_be_picked(page) -> None:
+    snap = _graph_snapshot()
+    page.evaluate("""s => { window.asked = []; window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => {
+        if (m === 'live_look') { window.asked.push(p.view); return window.asked.length < 2 ? {ok: true, pending: true} : {ok: false, error: 'x'}; }
+        return p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }})}; }""", snap)
+    page.evaluate("activity('done')")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().exact === 1 && window.__view.stats().building === 0", timeout=60000)
+    page.wait_for_timeout(500)
+    assert page.evaluate("window.__view.unknown()") == {"Red": ["NEW_IN_BLENDER_9"]}
+    shot = base64.b64encode(page.locator(".dbl-stage").screenshot()).decode()
+    green = page.evaluate("""async (b64) => { const i = new Image(); i.src = "data:image/png;base64," + b64; await i.decode();
+        const c = new OffscreenCanvas(i.width, i.height).getContext("2d"); c.drawImage(i, 0, 0);
+        const d = c.getImageData(0, 0, i.width, i.height).data; let n = 0;
+        for (let k = 0; k < d.length; k += 4) if (d[k + 1] > d[k] * 1.3 && d[k + 1] > d[k + 2] * 1.3) n++;
+        return n / (i.width * i.height); }""", shot)
+    assert green > 0.01, green  # the checker's color, not the plain red of the material
+    page.wait_for_function("window.asked.length === 2")
+    assert page.evaluate("window.asked[0]") == {**snap["view"], "light": "studio"}, "it asks again until Blender made it"
+    page.click(".dbl-lamp")
+    page.locator(".dbl-lights button", has_text="Sunset").click()
+    page.wait_for_function("window.asked.at(-1).light === 'sunset'")
+    assert page.locator(".dbl-lights").is_hidden()
 
 
 def _prefs(page, **prefs) -> None:

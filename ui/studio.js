@@ -165,7 +165,7 @@
     return /^rgb/.test(c) ? c : "gray";
   }
 
-  function recolor() { if (view) view.setColors({ line: color("--muted"), highlight: color("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(color) }); }
+  function recolor() { if (view) view.setColors({ highlight: color("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(color) }); }
 
   function note(title, text) {
     $("note").hidden = !title;
@@ -178,9 +178,14 @@
     view = null;
     working = [];
     note("Loading the scene");
+    var from = pick;
     try {
       view = window.__duckyBlenderView.createView($("stage"), {
         key: pick,
+        getPiece: function (key, at) {
+          return rpc("live_piece", { key: key, at: at, source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) });
+        },
+        getLook: function (want) { return rpc("live_look", { view: want }); },
         chat: function () { var r = run(); return r && r.chat ? { id: r.chat, name: r.title } : null; },
         onWork: function (list) { working = list; paint(); },
         onSend: sendNotes,

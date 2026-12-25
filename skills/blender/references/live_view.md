@@ -15,6 +15,8 @@ The button stays above your chat until the person closes it, and only they open 
 
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
 
+Materials show as in Blender's Material Preview: node textures, image textures at full size, normal and bump maps, coat, glass and emission, under the preview light the person picks. Scene lamps and the scene's world do not show there. So give a part its real material as soon as it is built.
+
 ## Notes from the person
 
 In the view the person clicks a part, writes a note, adds pictures or files, and sends one or more notes to an agent. You get one message, "My notes on the 3D view": each note names the part, who made it, the spot in Blender coordinates, a picture of what they saw with the spot circled, and the files they attached.

@@ -20,14 +20,17 @@ import struct
 import sys
 import time
 import types
+import zlib
 from pathlib import Path
 
 import bpy
 import numpy as np
 
 SOLID = {"MESH", "CURVE", "SURFACE", "FONT", "META"}
-MAX_OBJECTS = 5000
-MAX_TRIS = 400_000
+MAX_OBJECTS = 20_000
+MAX_TRIS = 60_000_000  # of one mesh: more than graphics cards draw smoothly
+MAX_PIXELS = 8192
+MAX_FILE = 128 * 1024 * 1024
 
 
 def _view():
@@ -36,7 +39,7 @@ def _view():
     if view is not None:
         return view
     view = types.ModuleType("_ducky_live_view")
-    view.rev, view.images, view.run = 0, {}, "%d-%d" % (time.time() * 1000, os.getpid())
+    view.rev, view.images, view.keys, view.run = 0, {}, {}, "%d-%d" % (time.time() * 1000, os.getpid())
 
     @bpy.app.handlers.persistent
     def changed(*args):
@@ -66,6 +69,7 @@ class _Capture:
         self.known, self.budget, self.max_tris = known, budget, max_tris
         self.used = self.pending = self.skipped = 0
         self.blobs, self.materials, self.objects = {}, {}, []
+        self.needs = {}  # material -> the UV maps and attributes its nodes read
         packed, shown = {}, set()
         for inst in dg.object_instances:
             ob = inst.object
@@ -77,16 +81,16 @@ class _Capture:
                 self.skipped += 1
                 continue
             names = [self.material(s.material) if s.material else None for s in ob.material_slots]
-            textured = any(n and "image" in self.materials[n] for n in names)
+            layers = tuple(sorted(set().union(*(self.needs[n] for n in names if n))))
             # Objects without modifiers share their evaluated data, and so do instances.
-            ptr = (ob.data.as_pointer(), textured)
+            ptr = (ob.data.as_pointer(), layers)
             if ptr not in packed:
                 if inst.is_instance and ob.type == "MESH":
-                    packed[ptr] = self.mesh(ob.data, textured)
+                    packed[ptr] = self.mesh(ob.data, layers)
                 else:
                     me = ob.to_mesh()
                     try:
-                        packed[ptr] = self.mesh(me, textured) if me else None
+                        packed[ptr] = self.mesh(me, layers) if me else None
                     finally:
                         ob.to_mesh_clear()
             if packed[ptr] is None:
@@ -108,7 +112,9 @@ class _Capture:
             })
 
     def head(self) -> dict:
+        look = bpy.context.scene.view_settings
         return {
+            "view": {"transform": look.view_transform, "look": look.look, "exposure": look.exposure, "gamma": look.gamma},
             "file": os.path.basename(bpy.data.filepath), "scene": bpy.context.scene.name,
             "objects": self.objects, "materials": self.materials, "pending": self.pending, "skipped": self.skipped,
         }
@@ -128,63 +134,47 @@ class _Capture:
         self.blobs[key] = (about, raw)
 
     def image(self, img):
+        """Sends a texture at full size: its own file when a browser can read that, else a PNG."""
         w, h = img.size
-        if not w or not h or w > 4096 or h > 4096 or img.channels not in (1, 3, 4):
+        if not w or not h or img.channels not in (1, 3, 4):
             return None
         view = _view()
-        key = "img:%s|%s|%dx%d|%s|%d" % (view.run, img.name, w, h, img.filepath, view.images.get(img.name, 0))
+        state = (img.name, w, h, img.filepath, view.images.get(img.name, 0))
+        srgb = img.colorspace_settings.name.lower().startswith("srgb")
+        key, raw = view.keys.get(state), None
+        if key is None:
+            raw = _image_file(img)
+            # A file is named by what is in it, so every run finds the one an earlier run wrote.
+            key = "img:%s" % (hashlib.blake2b(raw, digest_size=12).hexdigest() if raw else "%s|%s|%dx%d|%s|%d" % (view.run, *state))
+            key += "|srgb" if srgb else ""
+            view.keys[state] = key
         if self._has(key):
             return key
-        a = np.empty(w * h * img.channels, dtype=np.float32)
-        img.pixels.foreach_get(a)
-        step = max(1, -(-max(w, h) // 512))
-        a = a.reshape(h, w, img.channels)[::step, ::step]
-        rgba = np.ones(a.shape[:2] + (4,), dtype=np.float32)
-        rgba[..., :img.channels if img.channels > 1 else 3] = a
-        self._put(key, {
-            "w": a.shape[1], "h": a.shape[0],
-            "srgb": not img.is_float and img.colorspace_settings.name.lower().startswith("srgb"),
-        }, [(rgba.clip(0, 1) * 255 + 0.5).astype(np.uint8)])
+        raw = raw or _image_file(img) or _png(img)
+        self._put(key, {"w": w, "h": h, "srgb": srgb, "file": True}, [np.frombuffer(raw, dtype=np.uint8)])
         return key
 
     def material(self, mat) -> str:
         name = mat.name
         if name in self.materials:
             return name
-        out = {"color": list(mat.diffuse_color)[:3], "metal": mat.metallic, "rough": mat.roughness, "alpha": 1.0}
-        self.materials[name] = out
-        nodes = mat.node_tree.nodes if mat.node_tree else ()
-        bsdf = next((n for n in nodes if n.type == "BSDF_PRINCIPLED"), None)
-        glow = next((n for n in nodes if n.type == "EMISSION"), None)
-        if bsdf is not None:
-            def value(key, fallback):
-                s = bsdf.inputs.get(key)
-                return fallback if s is None or s.is_linked else s.default_value
-
-            base = bsdf.inputs["Base Color"]
-            if base.is_linked:
-                img, color = _upstream(base)
-                key = self.image(img) if img else None
-                if key:
-                    out["image"], out["color"] = key, [1.0, 1.0, 1.0]
-                elif color:
-                    out["color"] = color
-            else:
-                out["color"] = list(base.default_value)[:3]
-            out["metal"] = float(value("Metallic", 0.0))
-            out["rough"] = float(value("Roughness", 0.5))
-            # Glass lets light through; the view shows it as see-through.
-            out["alpha"] = float(value("Alpha", 1.0)) * (1.0 - 0.75 * float(value("Transmission Weight", 0.0)))
-            power = float(value("Emission Strength", 0.0))
-            if power > 0:
-                out["glow"] = [min(c * power, 10.0) for c in list(value("Emission Color", (1, 1, 1, 1)))[:3]]
-        elif glow is not None:
-            out["color"] = [0.0, 0.0, 0.0]
-            power = float(glow.inputs["Strength"].default_value)
-            out["glow"] = [min(c * power, 10.0) for c in list(glow.inputs["Color"].default_value)[:3]]
+        out = {
+            "color": list(mat.diffuse_color)[:3], "metal": mat.metallic, "rough": mat.roughness, "alpha": 1.0,
+            "blend": mat.surface_render_method == "BLENDED", "cull": mat.use_backface_culling,
+        }
+        self.materials[name], self.needs[name] = out, set()
+        if mat.node_tree:
+            graph = _Graph(self, mat.node_tree)
+            self.needs[name] = graph.needs
+            out["graph"] = {"nodes": graph.nodes, "surface": graph.surface}
+            out["images"] = sorted(graph.images)
+            shader = graph.nodes[graph.surface["n"]] if graph.surface else {}
+            base = next((i for i in shader.get("i", ()) if i["k"] in {"Base Color", "Color"}), {})
+            if base.get("v"):
+                out["color"] = base["v"][:3]
         return name
 
-    def mesh(self, me, textured):
+    def mesh(self, me, needs):
         """Packs one evaluated mesh unless the view has it; returns its key."""
         me.calc_loop_triangles()
         count = len(me.loop_triangles)
@@ -195,76 +185,239 @@ class _Capture:
         slot = _read(me.loop_triangles, "material_index", np.int32)
         vert = _read(me.loops, "vertex_index", np.int32)
         nor = _read(me.corner_normals, "vector", np.float32, 3)
-        layer = me.uv_layers.active if textured else None
-        uv = _read(layer.uv, "vector", np.float32, 2) if layer else None
-        digest = hashlib.blake2b(digest_size=10)
-        for a in (co, tris, slot, vert, nor, uv):
-            if a is not None:
-                digest.update(a.tobytes())
+        layers, datas = _layers(me, needs, co, vert)
+        digest = hashlib.blake2b(b"3" + json.dumps(layers).encode(), digest_size=10)
+        for a in (co, tris, slot, vert, nor, *datas):
+            digest.update(a.tobytes())
         key = "mesh:" + digest.hexdigest()
         if self._has(key):
             return key
 
-        # One point per distinct (vertex, normal, uv) instead of one per face corner.
-        q = np.rint(np.nan_to_num(nor).clip(-1, 1) * 127).astype(np.int8)
-        b = (q.astype(np.int16) + 128).astype(np.uint64)
-        ident = (vert.astype(np.uint64) << np.uint64(24)) | (b[:, 0] << np.uint64(16)) | (b[:, 1] << np.uint64(8)) | b[:, 2]
-        if uv is not None:
-            bits = np.ascontiguousarray(uv).view(np.uint32).astype(np.uint64)
-            mix = (bits[:, 0] << np.uint64(32)) | bits[:, 1]
-            ident = ident * np.uint64(0x9E3779B97F4A7C15) ^ mix * np.uint64(0xC2B2AE3D27D4EB4F)
-        _, first, back = np.unique(ident, return_index=True, return_inverse=True)
-        pos, normal, index = co[vert[first]], q[first], back.reshape(-1)[tris]
-        if uv is not None:
-            uv = uv[first]
+        # One point per distinct (vertex, normal, layers) instead of one per face corner.
+        q = np.zeros((len(nor), 4), dtype=np.int16)
+        q[:, :3] = np.rint(np.nan_to_num(nor).clip(-1, 1) * 32767)
+        whole = np.zeros((len(co), 4), dtype=np.int16)
+        whole[vert] = q
+        if not datas and np.array_equal(whole[vert], q):  # smooth all over, as a sculpt: no sorting of millions
+            pos, normal, index = co, whole, vert[tris]
+        else:
+            ident = vert.astype(np.uint64) * np.uint64(0x9E3779B97F4A7C15)
+            for a in (q, *datas):
+                cols = np.ascontiguousarray(a).view(np.uint32).reshape(len(a), -1)
+                for c in range(cols.shape[1]):
+                    ident = (ident ^ cols[:, c]) * np.uint64(0xC2B2AE3D27D4EB4F)
+                    ident ^= ident >> np.uint64(29)
+            _, first, back = np.unique(ident, return_index=True, return_inverse=True)
+            pos, normal, index = co[vert[first]], q[first], back.reshape(-1)[tris]
+            datas = [a[first] for a in datas]
 
         small = count > self.max_tris
         if small:
             # A dense sculpt: merge points on a fine grid. Good enough to look at, cheap to send.
             low = pos.min(axis=0)
-            cell = max(float((pos.max(axis=0) - low).max()) / 256.0, 1e-9)
+            cell = max(float((pos.max(axis=0) - low).max()) / 512.0, 1e-9)
             g = ((pos - low) / cell).astype(np.uint64)
             _, first, back = np.unique(
                 (g[:, 0] << np.uint64(40)) | (g[:, 1] << np.uint64(20)) | g[:, 2], return_index=True, return_inverse=True)
             pos, normal, index = pos[first], normal[first], back.reshape(-1)[index]
-            if uv is not None:
-                uv = uv[first]
+            datas = [a[first] for a in datas]
             keep = (index[:, 0] != index[:, 1]) & (index[:, 1] != index[:, 2]) & (index[:, 0] != index[:, 2])
             index, slot = index[keep], slot[keep]
 
         order = np.argsort(slot, kind="stable")
         index, slot = index[order], slot[order]
         cuts = (np.flatnonzero(np.diff(slot)) + 1).tolist()
-        normal4 = np.zeros((len(normal), 4), dtype=np.int8)
-        normal4[:, :3] = normal
-        arrays = [pos.astype(np.float32), normal4, index.astype(np.uint32)]
-        if uv is not None:
-            arrays.append(uv.astype(np.float32))
         self._put(key, {
-            "verts": len(pos), "tris": len(index), "uv": uv is not None, "simplified": small,
+            "verts": len(pos), "tris": len(index), "layers": layers, "simplified": small,
             "groups": [[a * 3, (b - a) * 3, int(slot[a])] for a, b in zip([0, *cuts], [*cuts, len(slot)]) if b > a],
-        }, arrays)
+        }, [pos.astype(np.float32), normal, index.astype(np.uint32), *datas])
         return key
 
 
-def _upstream(socket):
-    """The picture or plain color feeding a socket: (image, color)."""
-    color, queue, seen = None, [link.from_node for link in socket.links], set()
-    while queue:
-        node = queue.pop(0)
-        if node.name in seen:
+_READERS = {  # attribute type -> (property, kind, width)
+    "FLOAT": ("value", np.float32, 1), "INT": ("value", np.int32, 1), "BOOLEAN": ("value", bool, 1),
+    "FLOAT_VECTOR": ("vector", np.float32, 3), "FLOAT2": ("vector", np.float32, 2),
+    "FLOAT_COLOR": ("color", np.float32, 4), "BYTE_COLOR": ("color", np.float32, 4),
+}
+
+
+def _layers(me, needs, co, vert):
+    """What the materials read per face corner: (descriptions, arrays)."""
+    layers, datas, at = [], [], {}
+    for kind, name in needs:
+        if kind == "uv":
+            found = me.uv_layers.get(name) if name else None
+            found = found or next((u for u in me.uv_layers if u.active_render), None)
+            read = lambda f=found: _read(f.uv, "vector", np.float32, 2)  # noqa: E731
+        elif kind == "gen":
+            found = me
+        else:
+            found = me.attributes.get(name) if name else None
+            if not name and me.color_attributes and me.color_attributes.render_color_index >= 0:
+                found = me.color_attributes[me.color_attributes.render_color_index]
+            if found is not None and (found.data_type not in _READERS or found.domain not in {"POINT", "CORNER", "FACE"}):
+                found = None
+            read = lambda f=found: _attribute(me, f, vert)  # noqa: E731
+        if found is None:
             continue
-        seen.add(node.name)
-        if node.type == "TEX_IMAGE" and node.image:
-            return node.image, None
-        if color is None and node.type == "RGB":
-            color = list(node.outputs[0].default_value)[:3]
-        if color is None and node.type == "VALTORGB":
-            stops = [list(e.color)[:3] for e in node.color_ramp.elements]
-            color = [sum(c) / len(stops) for c in zip(*stops)]
-        for s in node.inputs:
-            queue.extend(link.from_node for link in s.links)
-    return None, color
+        same = (kind, "" if found is me else found.name)
+        if same in at:
+            layers[at[same]]["names"].append([kind, name])
+            continue
+        if kind == "gen":
+            low, high = co.min(axis=0), co.max(axis=0)
+            data = ((co - low) / np.maximum(high - low, 1e-9))[vert].astype(np.float32)
+        else:
+            data = read()
+        at[same] = len(layers)
+        layers.append({"names": [[kind, name]], "width": data.shape[1], "half": data.dtype == np.float16})
+        datas.append(data)
+    return layers, datas
+
+
+def _attribute(me, attr, vert):
+    prop, kind, width = _READERS[attr.data_type]
+    data = _read(attr.data, prop, kind, width).reshape(-1, width).astype(np.float32)
+    if attr.domain == "POINT":
+        data = data[vert]
+    elif attr.domain == "FACE":
+        data = data[np.repeat(np.arange(len(me.polygons)), _read(me.polygons, "loop_total", np.int32))]
+    out = np.ones((len(data), 4), dtype=np.float16)
+    out[:, :3] = data if width == 1 else 0
+    if width > 1:
+        out[:, :width] = data
+    return out
+
+
+def _image_file(img):
+    """The bytes of a picture file as they are, when nothing was painted over it."""
+    if img.is_dirty or img.source != "FILE" or max(img.size) > MAX_PIXELS:
+        return None
+    try:
+        raw = bytes(img.packed_file.data) if img.packed_file else Path(bpy.path.abspath(img.filepath, library=img.library)).read_bytes()
+    except (OSError, ValueError):
+        return None
+    known = raw[:3] == b"\xff\xd8\xff" or raw[:8] == b"\x89PNG\r\n\x1a\n" or (raw[:4] == b"RIFF" and raw[8:12] == b"WEBP")
+    return raw if known and len(raw) <= MAX_FILE else None
+
+
+def _png(img) -> bytes:
+    w, h = img.size
+    a = np.empty(w * h * img.channels, dtype=np.float32)
+    img.pixels.foreach_get(a)
+    a = a.reshape(h, w, img.channels)
+    step = -(-max(w, h) // MAX_PIXELS)
+    if step > 1:  # averaged, so fine patterns turn soft instead of into noise
+        h, w = h // step, w // step
+        a = a[:h * step, :w * step].reshape(h, step, w, step, -1).mean(axis=(1, 3))
+    if a.shape[2] == 1:
+        a = np.repeat(a, 3, axis=2)
+    a = (np.nan_to_num(a[::-1]).clip(0, 1) * 255 + 0.5).astype(np.uint8)
+    rows = np.zeros((h, 1 + w * a.shape[2]), dtype=np.uint8)
+    rows[:, 1:] = a.reshape(h, -1)
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 6 if a.shape[2] == 4 else 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows.tobytes(), 1)) + chunk(b"IEND", b""))
+
+
+_SETTINGS = (
+    "operation", "blend_type", "data_type", "factor_mode", "clamp_factor", "clamp_result", "interpolation_type", "clamp",
+    "use_clamp", "vector_type", "mode", "uv_map", "space", "projection", "projection_blend", "extension",
+    "interpolation", "invert", "noise_dimensions", "noise_type", "normalize", "voronoi_dimensions", "feature", "distance",
+    "wave_type", "bands_direction", "rings_direction", "wave_profile", "gradient_type", "turbulence_depth", "offset",
+    "offset_frequency", "squash", "squash_frequency", "layer_name", "attribute_name", "attribute_type", "rotation_type",
+    "clamp_type", "direction_type", "axis",
+)
+_ON_GENERATED = {"TEX_NOISE", "TEX_VORONOI", "TEX_WAVE", "TEX_CHECKER", "TEX_GRADIENT", "TEX_BRICK", "TEX_MAGIC", "TEX_WHITE_NOISE"}
+
+
+class _Graph:
+    """A material's nodes as plain data, for the view to turn into a shader. Groups, reroutes and
+    muted nodes are resolved here. ``nodes``: {"t": type, "p": settings, "i": inputs}, each after
+    the ones it reads. An input is {"n": node, "s": output, "t": type} or {"v": value, "t": type};
+    a None value is Blender's own default (the surface normal, the texture coordinates)."""
+
+    def __init__(self, capture, tree) -> None:
+        self.capture, self.nodes, self.done, self.needs, self.images = capture, [], {}, set(), set()
+        out = tree.get_output_node("EEVEE")
+        self.surface = self.source(out.inputs["Surface"], ()) if out else None
+
+    def source(self, socket, inside):
+        link = next((k for k in socket.links if k.is_valid and not k.is_muted), None) if socket.is_linked else None
+        found = self.output(link.from_node, link.from_socket, inside) if link else None
+        if found or socket.type == "SHADER":
+            return found
+        value = getattr(socket, "default_value", None)
+        if socket.type == "VECTOR" and socket.hide_value or isinstance(value, (str, bpy.types.ID)):
+            value = None
+        elif value is not None:
+            value = [round(v, 6) for v in value] if hasattr(value, "__len__") else float(value)
+        return {"v": value, "t": socket.type}
+
+    def output(self, node, socket, inside):
+        if node.type == "REROUTE":
+            return self.source(node.inputs[0], inside)
+        if node.mute:
+            link = next((k for k in node.internal_links if k.to_socket == socket), None)
+            return self.source(link.from_socket, inside) if link else None
+        if node.type == "GROUP":
+            ends = [n for n in node.node_tree.nodes if n.type == "GROUP_OUTPUT"] if node.node_tree else []
+            end = next((n for n in ends if n.is_active_output), ends[0] if ends else None)
+            inner = next((s for s in end.inputs if s.identifier == socket.identifier), None) if end else None
+            return self.source(inner, (*inside, node)) if inner else None
+        if node.type == "GROUP_INPUT":
+            outer = next((s for s in inside[-1].inputs if s.identifier == socket.identifier), None) if inside else None
+            return self.source(outer, inside[:-1]) if outer else None
+        if node.type == "TEX_COORD" and socket.name in {"UV", "Generated"}:
+            self.needs.add(("uv" if socket.name == "UV" else "gen", ""))
+        key = (*(n.name for n in inside), node.name)
+        if key not in self.done:
+            self.done[key] = self.node(node, inside)
+        return {"n": self.done[key], "s": socket.name, "t": socket.type}
+
+    def node(self, node, inside) -> int:
+        inputs = [{"k": s.name, **(self.source(s, inside) or {"v": None, "t": s.type})}
+                  for s in node.inputs if s.enabled and not s.is_unavailable]
+        p = {}
+        for name in _SETTINGS:
+            value = getattr(node, name, None)
+            if value is not None:
+                p[name] = value if isinstance(value, (str, bool, int, float)) else list(value)
+        kind = node.type
+        bare = not any(i["k"] == "Vector" and "n" in i for i in inputs)
+        if kind == "TEX_IMAGE":
+            key = self.capture.image(node.image) if node.image else None
+            if key:
+                p["image"] = key
+                self.images.add(key)
+            if bare:
+                self.needs.add(("uv", ""))
+        elif kind in {"UVMAP", "NORMAL_MAP", "TANGENT"}:
+            self.needs.add(("uv", node.uv_map))
+        elif kind == "ATTRIBUTE":
+            self.needs.add(("attr", node.attribute_name))
+        elif kind == "VERTEX_COLOR":
+            self.needs.add(("attr", node.layer_name))
+        elif kind in _ON_GENERATED and bare:
+            self.needs.add(("gen", ""))
+        elif kind in {"VALUE", "RGB"}:
+            value = node.outputs[0].default_value
+            p["value"] = list(value) if kind == "RGB" else value
+        elif kind == "VALTORGB":
+            ramp = node.color_ramp
+            p["ramp"] = [[e.position, *e.color] for e in ramp.elements]
+            p["ramp_mode"], p["ramp_colors"] = ramp.interpolation, ramp.color_mode
+        elif kind in {"CURVE_RGB", "CURVE_VEC", "CURVE_FLOAT"}:
+            curves = node.mapping
+            curves.initialize()
+            low = -1.0 if kind == "CURVE_VEC" else 0.0
+            p["low"] = low
+            p["curves"] = [[round(curves.evaluate(c, low + (1 - low) * i / 32), 5) for i in range(33)] for c in curves.curves]
+        self.nodes.append({"t": kind, "p": p, "i": inputs})
+        return len(self.nodes) - 1
 
 
 def _pack(about: dict, raw: list) -> bytes:
@@ -327,7 +480,7 @@ class _OnDisk:
 
 class _Feed:
     KEEP_S = 24 * 3600
-    KEEP_BYTES = 512 * 1024 * 1024
+    KEEP_BYTES = 3 * 1024 * 1024 * 1024
 
     def __init__(self) -> None:
         self.base = feed_dir()

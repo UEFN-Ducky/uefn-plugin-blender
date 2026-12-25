@@ -17,6 +17,7 @@ import hashlib
 import json
 import os
 import struct
+import subprocess
 import threading
 import time
 import uuid
@@ -26,6 +27,8 @@ from typing import Any
 
 # Bytes of new geometry and textures per reply; the rest comes with the next one.
 BUDGET = 4 * 1024 * 1024
+# A mesh or picture bigger than this is only announced; the view fetches it with ``piece``.
+PIECE = 6 * 1024 * 1024
 MAX_KNOWN = 20_000
 TIMEOUT_S = 8.0
 SCRIPT_NAME = "uefn_ducky_live.py"
@@ -69,12 +72,47 @@ def _split(raw: bytes) -> tuple[dict[str, Any], memoryview]:
     return json.loads(raw[4:4 + size]), memoryview(raw)[4 + size:]
 
 
+def _blob_name(key: str) -> str:
+    """Same as uefn_ducky_live.py ``blob_name``."""
+    return hashlib.blake2b(key.encode(), digest_size=16).hexdigest() + ".bin"
+
+
+def _open_blob(path: Path) -> tuple[dict[str, Any], int, int]:
+    """(description, where the data starts, how long it is) without reading the data."""
+    with open(path, "rb") as fh:
+        head = struct.unpack("<I", fh.read(4))[0]
+        return json.loads(fh.read(head)), 4 + head, path.stat().st_size - 4 - head
+
+
+def piece(folders: list[Path], key: str, at: int = 0) -> dict[str, Any]:
+    """The next bytes of a mesh or picture the view was told about, from ``at`` on."""
+    for folder in folders:
+        try:
+            path = folder / _blob_name(str(key))
+            _about, start, size = _open_blob(path)
+            with open(path, "rb") as fh:
+                fh.seek(start + max(0, int(at)))
+                return {"ok": True, "size": size, "data": base64.b64encode(fh.read(PIECE)).decode("ascii")}
+        except (OSError, ValueError, struct.error):
+            continue
+    return {"ok": False, "error": "That part is gone"}
+
+
+def _announced(about: dict[str, Any], size: int) -> dict[str, Any]:
+    return {**{k: v for k, v in about.items() if k not in ("at", "uv")}, "size": size, "later": True}
+
+
 def _for_view(key: str, about: dict[str, Any], body: memoryview) -> dict[str, Any]:
     """One mesh or picture as the view gets it: its arrays cut out and base64'd."""
     out = {k: v for k, v in about.items() if k not in ("at", "size", "uv")}
-    if key.startswith("img:"):
+    if about.get("file"):
+        cuts = [("data", len(body))]
+    elif key.startswith("img:"):
         cuts = [("rgba", about["w"] * about["h"] * 4)]
-    else:
+    elif "layers" in about:
+        cuts = [("pos", about["verts"] * 12), ("nor", about["verts"] * 8), ("idx", about["tris"] * 12)]
+        cuts += [(f"layer{n}", about["verts"] * row["width"] * (2 if row["half"] else 4)) for n, row in enumerate(about["layers"])]
+    else:  # a run that started before the plugin's update
         cuts = [("pos", about["verts"] * 12), ("nor", about["verts"] * 4), ("idx", about["tris"] * 12),
                 ("uvs", about["verts"] * 8 if about["uv"] else 0)]
     at = 0
@@ -94,9 +132,21 @@ def _reply(head: dict[str, Any], blobs: dict[str, dict[str, Any]]) -> dict[str, 
     }
 
 
-def unpack(raw: bytes) -> dict[str, Any]:
+def unpack(raw: bytes, big: Path | None = None) -> dict[str, Any]:
+    """``big``: the folder that keeps what is too large for one reply, for ``piece``."""
     head, body = _split(raw)
-    return _reply(head, {k: _for_view(k, b, body[b["at"]:b["at"] + b["size"]]) for k, b in head["blobs"].items()})
+    blobs = {}
+    for key, about in head["blobs"].items():
+        part = body[about["at"]:about["at"] + about["size"]]
+        if big is None or len(part) <= PIECE or not ("layers" in about or about.get("file")):
+            blobs[key] = _for_view(key, about, part)
+            continue
+        big.mkdir(parents=True, exist_ok=True)
+        text = json.dumps(about).encode()
+        with open(big / _blob_name(key), "wb") as fh:
+            fh.writelines((struct.pack("<I", len(text)), text, part))
+        blobs[key] = _announced(about, len(part))
+    return _reply(head, blobs)
 
 
 def snapshot(run: Callable[[str], dict[str, Any]], script: Path, folder: str, known: list[str] | None = None,
@@ -111,10 +161,14 @@ def snapshot(run: Callable[[str], dict[str, Any]], script: Path, folder: str, kn
         for old in Path(folder).glob("*.snap"):
             if time.time() - old.stat().st_mtime > _STALE_S:
                 old.unlink(missing_ok=True)
+        big = Path(folder) / "big"
+        for old in big.glob("*.bin"):
+            if time.time() - old.stat().st_mtime > _RECENT_S:
+                old.unlink(missing_ok=True)
         answer = run(snapshot_code(script, str(path), known, since))
         if answer.get("same"):
             return {"ok": True, "same": True, "rev": answer.get("rev")}
-        return unpack(path.read_bytes())
+        return unpack(path.read_bytes(), big)
     except TimeoutError:
         return {"ok": False, "busy": True, "error": "Blender is busy"}
     except ConnectionError:
@@ -129,6 +183,51 @@ def snapshot(run: Callable[[str], dict[str, Any]], script: Path, folder: str, kn
         except OSError:
             pass
         _ONE_AT_A_TIME.release()
+
+
+# ---------------------------------------------------------------------- light and colors
+
+_LOOKS: dict[str, dict[str, Any]] = {}  # light and colors file -> {at, error} of the Blender that makes it
+LOOK_TIMEOUT_S = 120
+LIGHTS = ("studio", "forest", "city", "courtyard", "interior", "night", "sunrise", "sunset")  # Blender's own
+
+
+def look(script: Path, exe: str, folder: Path, view: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Blender's preview light and its color conversion for these view settings, as files a small
+    Blender run makes once per PC. Never waits: ``pending`` while that run goes on."""
+    if not exe:
+        return {"ok": False, "error": "Blender isn't installed"}
+    view = view or {}
+    settings = [str(view.get("transform") or "AgX")[:80], str(view.get("look") or "None")[:80],
+                repr(float(view.get("exposure") or 0.0)), repr(float(view.get("gamma") or 1.0))]
+    stamp = hashlib.sha256(script.read_bytes() + f"{exe}|{os.path.getmtime(exe)}".encode()).hexdigest()[:12]
+    lamp = view.get("light") if view.get("light") in LIGHTS else LIGHTS[0]
+    light = folder / f"{lamp}-{stamp}.bin"
+    colors = folder / f"colors-{hashlib.sha256('|'.join([stamp, *settings]).encode()).hexdigest()[:16]}.bin"
+    if light.is_file() and colors.is_file():
+        out: dict[str, Any] = {"ok": True}
+        for name, path in (("light", light), ("colors", colors)):
+            about, body = _split(path.read_bytes())
+            out[name] = {**about, "data": base64.b64encode(body).decode("ascii")}
+        return out
+    job = _LOOKS.setdefault(f"{light}|{colors}", {})
+    if not job:
+        folder.mkdir(parents=True, exist_ok=True)
+        job["at"] = time.time()
+        threading.Thread(target=_make_look, args=(job, [
+            exe, "--background", "--factory-startup", "--python", str(script), "--", lamp, str(light), str(colors), *settings]),
+            daemon=True, name="blender-look").start()
+    return {"ok": False, "error": job["error"]} if "error" in job else {"ok": True, "pending": True}
+
+
+def _make_look(job: dict[str, Any], command: list[str]) -> None:
+    try:
+        done = subprocess.run(command, capture_output=True, text=True, errors="replace", timeout=LOOK_TIMEOUT_S,
+                              creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+        if "LOOK_OK" not in done.stdout:
+            job["error"] = (done.stderr.strip().splitlines() or ["Blender didn't answer"])[-1]
+    except (OSError, subprocess.SubprocessError) as exc:
+        job["error"] = str(exc)
 
 
 # ---------------------------------------------------------------------- headless runs
@@ -302,9 +401,10 @@ def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: 
         if since == rev:
             return {"ok": True, "same": True, **state}
         objects, materials = _merge(runs)
-        head = {k: v for k, v in runs[0]["head"].items() if k in ("file", "scene", "skipped", "script")}
+        head = {k: v for k, v in runs[0]["head"].items() if k in ("file", "scene", "skipped", "script", "view")}
         have = set(known or [])
-        want = dict.fromkeys([o["mesh"] for o in objects] + [m["image"] for m in materials.values() if "image" in m])
+        want = dict.fromkeys([o["mesh"] for o in objects] + [
+            key for m in materials.values() for key in m.get("images", [m["image"]] if "image" in m else [])])
         blobs: dict[str, dict[str, Any]] = {}
         used = pending = 0
         for key in want:
@@ -313,18 +413,18 @@ def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: 
             if used > BUDGET:
                 pending += 1
                 continue
-            name = hashlib.blake2b(key.encode(), digest_size=16).hexdigest() + ".bin"
-            about = None
             for base in bases:
+                path = base / "blobs" / _blob_name(key)
                 try:
-                    about, body = _split((base / "blobs" / name).read_bytes())
+                    about, _start, size = _open_blob(path)
+                    if size > PIECE and ("layers" in about or about.get("file")):
+                        blobs[key] = _announced(about, size)
+                    else:
+                        blobs[key] = _for_view(key, *_split(path.read_bytes()))
+                        used += size
                     break
                 except OSError:  # another agent's, or tidied away: then it shows up with the next change
                     continue
-            if about is None:
-                continue
-            blobs[key] = _for_view(key, about, body)
-            used += len(body)
         return {**_reply(head, blobs), "objects": objects, "materials": materials, "pending": pending, **state}
     except Exception as exc:
         return {"ok": False, "error": str(exc) or type(exc).__name__}

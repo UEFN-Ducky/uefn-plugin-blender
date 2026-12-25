@@ -9,6 +9,7 @@ import os
 import struct
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -45,6 +46,62 @@ def test_unpack_cuts_each_array_out() -> None:
     assert base64.b64decode(out["images"]["img:a"]["rgba"]) == b"RGBA"
     with pytest.raises(ValueError):
         lv.unpack(_file(head, body[:-1]))
+
+
+def test_unpack_gives_the_layers_and_picture_files_as_they_are() -> None:
+    body = b"p" * 12 + b"n" * 8 + b"i" * 12 + b"u" * 8 + b"c" * 8 + b"\x89PNG"
+    layers = [{"names": [["uv", ""]], "width": 2, "half": False}, {"names": [["attr", "Col"]], "width": 4, "half": True}]
+    out = lv.unpack(_file({"blobs": {"mesh:a": {"verts": 1, "tris": 1, "layers": layers, "at": 0, "size": 48},
+                                     "img:a": {"w": 9, "h": 9, "file": True, "at": 48, "size": 4}}}, body))
+    mesh = out["meshes"]["mesh:a"]
+    assert [base64.b64decode(mesh[k]) for k in ("nor", "layer0", "layer1")] == [b"n" * 8, b"u" * 8, b"c" * 8]
+    assert base64.b64decode(out["images"]["img:a"]["data"]) == b"\x89PNG"
+
+
+def test_a_big_mesh_is_announced_and_fetched_in_pieces(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(lv, "PIECE", 10)
+    body = bytes(range(32))
+    about = {"verts": 1, "tris": 1, "layers": [], "at": 0, "size": 32}
+    out = lv.unpack(_file({"blobs": {"mesh:a": about}}, body), tmp_path / "big")
+    assert out["meshes"]["mesh:a"] == {"verts": 1, "tris": 1, "layers": [], "size": 32, "later": True}
+    got = b""
+    while len(got) < 32:
+        got += base64.b64decode(lv.piece([tmp_path / "none", tmp_path / "big"], "mesh:a", len(got))["data"])
+    assert got == body
+    assert lv.piece([tmp_path / "big"], "../../x")["ok"] is False
+    # A headless run keeps its own files: the same answer from there.
+    _run(tmp_path, f"{int(time.time() * 1000)}-1", {"tub": "t"}, at=time.time())
+    (tmp_path / "blobs" / lv._blob_name("mesh:t")).write_bytes(_file({k: v for k, v in about.items() if k not in ("at", "size")}, body))
+    assert lv.feed(tmp_path)["meshes"]["mesh:t"]["later"] and lv.piece([tmp_path / "blobs"], "mesh:t", 30)["data"] == base64.b64encode(body[30:]).decode()
+
+
+def test_the_look_is_made_once_and_never_waited_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    script, exe, runs = tmp_path / "live_look.py", tmp_path / "blender.exe", []
+    script.write_text("1")
+    exe.write_text("1")
+    gate = threading.Event()
+
+    def run(command, **_kw):
+        gate.wait(5)
+        runs.append(command)
+        for path in command[-6:-4]:
+            Path(path).write_bytes(_file({"w": 1}, b"data"))
+        return subprocess.CompletedProcess(command, 0, "LOOK_OK", "")
+
+    monkeypatch.setattr(lv.subprocess, "run", run)
+    want = {"transform": "AgX", "look": "None", "exposure": 0.5, "gamma": 1.0, "light": "../x"}
+    look = lambda **more: lv.look(script, str(exe), tmp_path / "look", {**want, **more})  # noqa: E731
+    assert look() == look() == {"ok": True, "pending": True}
+    gate.set()
+    for _ in range(100):
+        if not look().get("pending"):
+            break
+        time.sleep(0.02)
+    out = look()
+    assert base64.b64decode(out["light"]["data"]) == b"data" and out["colors"]["w"] == 1
+    assert len(runs) == 1 and runs[0][-7:-6] == ["studio"] and runs[0][-4:] == ["AgX", "None", "0.5", "1.0"], "only Blender's own lights"
+    assert look(light="night").get("pending"), "another light is another look"
+    assert lv.look(script, "", tmp_path, want)["ok"] is False
 
 
 @pytest.mark.parametrize("exc, flag", [(TimeoutError("slow"), "busy"), (ConnectionError("closed"), "offline")])
@@ -344,7 +401,30 @@ try:
     assert len(ids) == len(set(ids)) == 54 and "Hidden" not in ids, sorted(ids)
     assert len(full["meshes"]) == 3, "copies share one mesh"
     (picture,) = full["images"].values()
-    assert picture["w"] == 512 and picture["srgb"]
+    assert picture["w"] == 1024 and picture["srgb"] and lv.base64.b64decode(picture["data"])[:4] == b"\x89PNG", "full size"
+    assert full["view"]["transform"] == bpy.context.scene.view_settings.view_transform
+    names_of = lambda m: [n for layer in m["layers"] for n in layer["names"]]
+    used = {o["id"]: full["meshes"][o["mesh"]] for o in full["objects"]}
+    assert names_of(used["Plane"]) == [["uv", ""]] and not names_of(used["Cube"]), "only the layers its nodes read"
+    graph = full["materials"]["Tex"]["graph"]
+    base = next(i for i in graph["nodes"][graph["surface"]["n"]]["i"] if i["k"] == "Base Color")
+    assert graph["nodes"][base["n"]]["t"] == "TEX_IMAGE" and full["materials"]["Tex"]["images"] == [graph["nodes"][base["n"]]["p"]["image"]]
+
+    # A node inside a group, behind a reroute, with a muted node in between.
+    group = bpy.data.node_groups.new("G", "ShaderNodeTree")
+    group.interface.new_socket("In", in_out="INPUT", socket_type="NodeSocketFloat"); group.interface.new_socket("Out", in_out="OUTPUT", socket_type="NodeSocketFloat")
+    gin, gout, math = group.nodes.new("NodeGroupInput"), group.nodes.new("NodeGroupOutput"), group.nodes.new("ShaderNodeMath")
+    math.operation = "MULTIPLY"; math.inputs[1].default_value = 3
+    group.links.new(gin.outputs[0], math.inputs[0]); group.links.new(math.outputs[0], gout.inputs[0])
+    t = mat.node_tree; g = t.nodes.new("ShaderNodeGroup"); g.node_tree = group; g.inputs[0].default_value = 0.2
+    way, off = t.nodes.new("NodeReroute"), t.nodes.new("ShaderNodeMath"); off.mute = True
+    t.links.new(g.outputs[0], way.inputs[0]); t.links.new(way.outputs[0], off.inputs[0]); t.links.new(off.outputs[0], t.nodes["Principled BSDF"].inputs["Roughness"])
+    bpy.context.view_layer.update()
+    graph = shot()["materials"]["Red"]["graph"]
+    rough = next(i for i in graph["nodes"][graph["surface"]["n"]]["i"] if i["k"] == "Roughness")
+    inner = graph["nodes"][rough["n"]]
+    assert [n["t"] for n in graph["nodes"]] == ["MATH", "BSDF_PRINCIPLED"] and inner["p"]["operation"] == "MULTIPLY"
+    assert [round(i["v"], 3) for i in inner["i"][:2]] == [0.2, 3.0]
     assert next(o for o in full["objects"] if o["id"] == "Cutter")["wire"]
 
     # Edit mode, a mesh over the triangle cap, and a reply over the byte budget.
@@ -357,11 +437,13 @@ try:
         if not part["pending"]:
             break
     lv.BUDGET = 1 << 30
-    big = [m for m in shot()["meshes"].values() if m["simplified"]]
-    assert big and 0 < big[0]["tris"] < 400000 and not part["pending"]
+    live = next(m for n, m in sys.modules.items() if n.startswith("_ducky_live_") and hasattr(m, "snapshot_to_file"))
+    live.snapshot_to_file(os.path.join(folder, "x"), [], "", 1 << 40, max_tris=400000)
+    big = [m for m in lv.unpack(Path(folder, "x").read_bytes())["meshes"].values() if m["simplified"]]; os.remove(os.path.join(folder, "x"))
+    assert big and 0 < big[0]["tris"] < 700 * 700 * 1.2 and not part["pending"]
     lv.BUDGET = 0
     part = shot(); assert part["pending"] and len(part["meshes"]) + len(part["images"]) == 1, "one at a time when over budget"
-    assert not os.listdir(folder), "snapshot files are cleaned up"
+    assert os.listdir(folder) == ["big"], "snapshot files are cleaned up; the big mesh waits to be fetched"
     print("LIVE_VIEW_OK")
 except BaseException:
     traceback.print_exc()

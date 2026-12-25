@@ -317,6 +317,11 @@
       if (mine !== session || !open) return;
       view = lib.createView(stage, {
         key: id,
+        getPiece: function (key, at) {
+          var headless = Boolean(chats[id] && chats[id].source === "headless");
+          return rpc("live_piece", { key: key, at: at, source: headless ? "headless" : "open", chat: headless ? id : "" });
+        },
+        getLook: function (want) { return rpc("live_look", { view: want }); },
         chat: function () { return { id: id, name: (chats[id] && chats[id].name) || "" }; },
         onWork: function (list) { working = list; paint(); },
         onSend: function (out) { return sendNotes(out, (chats[id] && chats[id].item) || ""); },
@@ -330,7 +335,7 @@
   }
 
   function recolor() {
-    if (view) view.setColors({ line: cssColor("--muted"), highlight: cssColor("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(cssColor) });
+    if (view) view.setColors({ highlight: cssColor("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(cssColor) });
   }
 
   /** The person closed it: it doesn't open by itself for this chat again. */
@@ -467,7 +472,7 @@
         else wait = Math.max(pace, out.ms * 10); // a heavy scene is asked for less often
       }
       var any = view.stats().objects;
-      if (any || out.same || !out.pending) paint(any ? "" : "Waiting for the first part");
+      if (any || out.same || !out.pending) paint(any ? "" : view.stats().coming ? "Loading a big model…" : "Waiting for the first part");
       poll(dirty ? 0 : wait);
     }, function (err) {
       polling = false;
