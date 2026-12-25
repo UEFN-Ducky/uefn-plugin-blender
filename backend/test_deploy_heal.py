@@ -119,6 +119,42 @@ def test_ducky_starting_never_opens_or_restarts_blender(monkeypatch) -> None:
     assert "ensure_live(start=False)" in inspect.getsource(backend.register)
 
 
+def test_agents_open_blender_only_when_told_to(monkeypatch, tmp_path) -> None:
+    """Dec 25 2026: agents opened Blender for every job; the default is headless."""
+    import json
+
+    import backend
+
+    tools: dict = {}
+
+    class Api:
+        connection = None
+        tool = staticmethod(lambda name="", **_kw: lambda fn: tools.setdefault(name, fn))
+        register_panel_rpc = staticmethod(lambda *_a: None)
+        local_dir = staticmethod(lambda _name="": str(tmp_path))
+        log = staticmethod(lambda _msg: None)
+
+    def nobody(*_a, **_kw):
+        raise ConnectionError("no open Blender")
+
+    asked: list[bool] = []
+    monkeypatch.setattr(backend, "ensure_live", lambda start=True, **_kw: asked.append(start) or {"ok": True})
+    monkeypatch.setattr(backend, "_find_headless_runs", lambda: None)
+    monkeypatch.setattr(backend, "_execute", nobody)
+    monkeypatch.setattr(backend, "installed_blender_exe", lambda: "C:/B/blender.exe")
+    monkeypatch.setattr(backend, "run_headless", lambda code: {"doc": "IDENT" not in code})
+    monkeypatch.setattr(backend.threading.Thread, "start", lambda self: None)
+    backend.register(Api())
+    told = json.loads(tools["blender_status"]())
+    tools["blender_redeploy_addon"]()
+    assert asked == [False, False]
+    assert told["connected"] is False and told["blender_exe"] == "C:/B/blender.exe" and "headless" in told["hint"]
+    tools["blender_status"](open_blender=True)
+    assert asked[-1] is True
+    # Looking up bpy needs no open Blender either.
+    assert json.loads(tools["blender_get_python_api_docs"]("bpy.types.Mesh")) == {"doc": True}
+
+
 def _mac_app(base: Path, name: str, version: str) -> Path:
     import plistlib
 

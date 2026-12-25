@@ -4,7 +4,7 @@ description: "Control Blender 5.1+ via UEFN-Ducky and the official Blender Lab M
 license: MIT
 metadata:
   label: Blender
-  version: 12
+  version: 13
   author: UEFN-Ducky
   copyright: Copyright 2026 Mindful Path Company, LLC
   allow_redistribute: true
@@ -16,32 +16,57 @@ metadata:
 
 You drive Blender **5.1+** through the **blender** Store plugin (`blender_*` on the shared `uefn-ducky` MCP), which ships the **official Blender Lab MCP add-on**. Ducky is the MCP server and the LLM client — never spawn `uvx blender-mcp` or a second Blender MCP server.
 
-**Blender-only work does NOT need the UEFN editor.** If Blender is connected, proceed — do not wait for Fortnite.
+## Always headless (HARD)
+
+**Do all Blender work headless (`blender -b`), 100% of the time, in every job. Never open Blender, never work in the person's open one, never ask them to open it.** They watch in the 3D view (Watch in 3D), not in a Blender window. An open Blender is theirs: seeing it connected is no reason to use it.
+
+The only exception: the person asks for it in their own words ("open Blender", "in my open Blender", "the scene I have open"). Then `blender_status(open_blender=true)` and `blender_execute_blender_code`, for that job only. A saved result they can open themselves is not a reason either: the Blender tab opens the `.blend` with one press.
+
+**Reading the recipes in these skills:** many name the tools of the open Blender. Headless, they mean:
+
+| The page says | You do |
+|---|---|
+| `blender_execute_blender_code`, "execute" | Put that code in your script and run it headless. No `result` needed: `print()` what you want to know |
+| `blender_get_viewport_screenshot`, "screenshot" | Render a small picture from your script and open it with `view_image` (`live_view`, "See your work") |
+| `blender_get_scene_info`, `blender_get_object_info` | `print()` names, `dimensions` and counts from `bpy.data` in your script |
+| the 3D Viewport, `space.shading`, `region_3d`, `bpy.ops.view3d.*`, `screen` | There is no window: use a camera and render settings |
+| state that stays between calls | Save the `.blend` at the end of a script, open it at the start of the next: `blender -b part.blend --python <watcher> --python next_step.py` |
+
+**Blender-only work does NOT need the UEFN editor.** Do not wait for Fortnite.
 
 **Path choice:** modeling can be Blender **or** UEFN. If unclear, ask once. Export-to-UEFN is a later step.
 
-**SaaS generation:** Install Store plugin **meshy** (`meshy_*`) or **studio3d** (`studio3d_*`). Then import / clean / export here. Those plugins are **not** part of this one. Free Poly Haven / Sketchfab downloads: `urllib` inside `blender_execute_blender_code` (online access is on), then `import_assets`.
+**SaaS generation:** Install Store plugin **meshy** (`meshy_*`) or **studio3d** (`studio3d_*`). Then import / clean / export here. Those plugins are **not** part of this one. Free Poly Haven / Sketchfab downloads: `urllib` in your script, then `import_assets`.
 
 ## Prerequisites
 
 1. Plugin **blender** installed + enabled (copies the add-on into Blender's user extensions).
-2. Blender **5.1+** open. Socket is locked to `localhost:9876` — no Settings, no Preferences.
+2. Blender **5.1+** installed. It does not have to be open: `blender_status` answers `connected: false` in a normal job. `blender_exe` in its answer is the program to run.
 
-Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs. Never tell anyone to tick MCP, allow online access, or type a port.
+Never uv / GitHub / zip installs. Never tell anyone to tick MCP, allow online access, or type a port.
 
-## Tools (all are sugar over one `execute` call into Blender)
+## Tools
 
 | Tool | Use |
 |------|-----|
 | `blender_live_view` | **First call of every Blender job.** Pass `item`, the same one for every agent on that model. Shows the person the Watch in 3D button; returns the headless command and whether your headless run is really seen |
-| `blender_status` | Ping + Blender version + open file |
+| `blender_status` | Where Blender is installed (`blender_exe`), the headless command, whether the person has Blender open. `open_blender=true` opens it: only when they asked |
+| `blender_get_python_api_docs` | Live bpy docs, no open Blender needed: `bpy.ops.mesh.primitive_cube_add`, `bpy.types.Mesh`; trailing `*` discovers (`bpy.ops.mesh.primitive_*`). **Call before inventing an operator or property.** |
+
+Only for work in the open Blender the person asked for:
+
+| Tool | Use |
+|------|-----|
 | `blender_get_scene_info` | **All** objects (name, type, collection, location, dimensions, verts), collections, materials, mode, selection |
 | `blender_get_object_info` | One object: transform, modifiers (with `show_render`), materials, mesh/tri counts, UV layers |
-| `blender_get_viewport_screenshot` | Viewport PNG (needs a 3D Viewport; not in `--background`) |
-| `blender_get_python_api_docs` | Live bpy docs: `bpy.ops.mesh.primitive_cube_add`, `bpy.types.Mesh`; trailing `*` discovers (`bpy.ops.mesh.primitive_*`). **Call before inventing an operator or property.** |
-| `blender_execute_blender_code` | Run Python in Blender — the only mutator |
+| `blender_get_viewport_screenshot` | Viewport PNG |
+| `blender_execute_blender_code` | Run Python in the open Blender — the only mutator |
 
-### Execute contract (HARD)
+### Save before export (HARD, headless too)
+
+Save the `.blend` with `bpy.ops.wm.save_as_mainfile(filepath=...)` first, then export FBX/GLB. Never write a new scene with `bpy.data.libraries.write` (Blender 5.2 crashes in it and the unsaved model is lost).
+
+### Execute contract (open Blender only)
 
 - `import bpy` yourself; assign a **JSON-friendly dict** to `result` (`result = {"name": ob.name, "verts": len(me.vertices)}`). Not a dict → error. Non-serializable values fall back to `repr` — prefer `.name` over the datablock.
 - `print()` returns as `stdout`; exceptions return as the error. No `sys.exit`, `wm.quit_blender`, factory resets (sandboxed).
@@ -54,14 +79,14 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 
 1. **Call `blender_live_view(item="<what you build>")` first**, in every Blender job, before you model anything. The item ("Hypercar") is the title of the view.
 2. Tell the person once, in one line: "Press **Watch in 3D** above the chat to watch."
-3. Work in the open Blender with `blender_execute_blender_code` unless you need a headless run. Never go headless without the watcher below.
+3. Work headless, and never without the watcher below: without it the person sees nothing.
 4. **Several agents on one model: every agent passes the same `item`.** The person then sees all parts in one view, with a named cursor per agent. **Four or more independent parts? Read `live_view`, "Several agents on one model", before you start:** it says when parallel runs, sub-agents (one part each, then they end) or a team is fastest, and the rules for sharing a model.
 5. **Give every object its real name when you create it** (`wheel_FL`, never `Cube.003`): the view shows the name of the part you are on, and your cursor goes to it.
 6. **Use quick helpers for every look-up** when your start rules name them: before you model, send up to three `quick-helper`s in one message (real sizes, bpy facts, what your own scripts hold) and build from their answers. They only read, never build. The person sees them in the view, under your name (`live_view`, "Quick helpers").
 
-While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.
+While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen.
 
-**Headless runs.** The view sees a Blender you start yourself (`blender -b`, in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
+**The headless command.** The view sees your run (in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
 
 ```powershell
 blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python build.py
@@ -71,27 +96,27 @@ Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_du
 
 ## Core loop (every asset)
 
-1. `blender_get_scene_info` (or screenshot)
+1. `blender_live_view(item=...)`: the button and the headless command
 2. Plan → load the right pack or blender subskill below
-3. `blender_execute_blender_code`, one object per call (contract above)
-4. `blender_get_viewport_screenshot` → compare → fix
+3. One script per part: build it, `bpy.context.view_layer.update()` after each finished object, print sizes and counts, save the `.blend`, render a small check picture
+4. `view_image` on that picture → compare → fix the script → run it again
 5. Ship: `skill_read_subskill("blender", "uefn_export")` (static) or `skill_read_subskill("blender", "skeletal_export")` (rigged)
 
-Prefer structured tools when they exist. Never invent scene state.
+Never invent scene state: print it.
 
 **Reference photo attached:** fill `skill_read_subskill("blender", "reference_analysis_template")` before mutating, then `reference_match`. Match camera before micro-detail.
 
 ## Quality bar (every asset)
 
 1. **Intent first:** one line on what the player sees, from how far, and the budget class (`prop-artist` → `intent-first`, `asset-optimization` → `budgets-by-class`).
-2. **Blockout at real scale**, then detail. Read `dimensions` from `blender_get_object_info`, never by eye.
-3. **A screenshot after every mutating call** that changes the shape, then a short critique: silhouette, proportions, floating parts, shading on hard edges, default grey slots. Fix the worst one. At most 3-5 passes per stage.
+2. **Blockout at real scale**, then detail. Print `ob.dimensions`, never judge by eye.
+3. **A check picture after every run** that changes the shape, then a short critique: silhouette, proportions, floating parts, shading on hard edges, default grey slots. Fix the worst one. At most 3-5 passes per stage.
 4. **Multi-angle before done:** front, side, back and ¾, plus wire and per-island colour (`qa-review` → `turntable-and-views`). Match a reference by silhouette IoU ≥ 0.85 (`qa-review` → `silhouette-iou`).
 5. **QA score before export:** `qa-review` → `bpy-qa-score` (budget, n-gons, normals, doubles, UVs, influences, pivot, names). Errors block export; then `export-pipeline` → `export-verify` re-imports the file.
 
 ## Route — task → pack → subskill → first call
 
-`skill_read_subskill("<pack>", "<subskill>")`. The first call is `blender_execute_blender_code` unless named.
+`skill_read_subskill("<pack>", "<subskill>")`. "First call" is the first thing to do; `execute` means your headless script (see "Always headless").
 
 | Task | Pack → subskill | First call |
 |---|---|---|
@@ -146,7 +171,7 @@ Ducky bpy + UEFN ship. Load `core` (this file) for the execute contract.
 | Id | When |
 |----|------|
 | `bpy_fundamentals` | bpy data/context/ops model, modes, selection, bmesh, safe scripting |
-| `live_view` | Showing the person your work live, quick helpers, several agents on one model, sharing files with sub-agents, headless `blender -b` runs, job runners, when nothing shows |
+| `live_view` | Showing the person your work live, quick helpers, several agents on one model, sharing files with sub-agents, headless `blender -b` runs, check pictures without a window, job runners, when nothing shows |
 | `scene_organization` | Naming `COL_`/`SM_`/`SK_`/`MAT_`, collections, units, orphan purge |
 | `verify_loop` | Screenshot compare discipline, shading modes, turntables |
 | `topology_fundamentals` | Poles, edge flow, n-gons, density — why shading/deform fails |
@@ -164,7 +189,7 @@ Ducky bpy + UEFN ship. Load `core` (this file) for the execute contract.
 | `import_assets` | Import FBX/glTF/OBJ/USD, fix scale/axes, clean AI meshes |
 | `skeletal_export` | Rigged/animated FBX → UEFN |
 | `uefn_export` | Static FBX/glTF → UEFN (not generic Unreal — that is pack `unreal-export`) |
-| `connection` | Official add-on / socket troubleshooting, Blender 5.1 requirement |
+| `connection` | The person asked for work in their open Blender and it does not connect |
 
 ## Route — specialist packs (`skill_read_subskill("<pack-id>")`)
 
@@ -226,6 +251,7 @@ Load `skill_read_subskill("blender", "style_routing")` for the full matrix. Sign
 
 ## Don'ts
 
+- Don't open Blender, and don't work in the person's open one, unless they asked for it in their own words.
 - Don't wipe the scene without user confirmation.
 - Don't tell users to install uv, clone blender-mcp from GitHub, or add a Blender MCP server to their IDE — Ducky is the server.
 - Don't invent `bpy.ops.*` names — `blender_get_python_api_docs` first.

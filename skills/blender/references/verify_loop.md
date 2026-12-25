@@ -6,6 +6,8 @@ metadata:
 
 # Verify loop
 
+**Headless (every job, unless the person asked for their open Blender):** there is no viewport. Take each "screenshot" below with `look()` from `live_view`, "See your work", at the same angles, and open it with `view_image`. The viewport snippets on this page are for the open Blender only.
+
 Screenshot-compare discipline for every modeling session: when to call `blender_get_viewport_screenshot`, how to rig the viewport via bpy so screenshots actually carry information, and what "done" means. Load this once per session and apply it throughout.
 
 ## The loop

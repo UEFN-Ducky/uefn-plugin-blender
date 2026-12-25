@@ -5,6 +5,8 @@
 Desktop plugin for [UEFN-Ducky](https://github.com/UEFN-Ducky/UEFN-Ducky) (`blender`).
 Install or update from **Settings → Store** in the app — do not install from a zip by hand.
 
+Agents build headless (`blender -b`) by default: no Blender window opens, and one the person has open is left alone. They use the open Blender only when the person asks for it.
+
 ## Live view
 
 While an agent uses Blender, a **Watch in 3D** button floats above the chat box. It opens a look-only 3D view of the scene (right mouse + WASD to fly) where parts build themselves as the agent makes them, with a named cursor on the part each agent is working on. The whole team and its quick helpers are listed from the moment they start, and the time-lapse button plays or scrubs the build from its first part to now. Agents that pass the same `item` to `blender_live_view` share one view, and so does a team; sub-agents are listed under their lead. The camera only moves when the person moves it. The button stays until it is closed; `/blender watch` in the chat box brings it back. Headless runs (`blender -b`) show up too when `assets/startup/uefn_ducky_live.py` is loaded first.

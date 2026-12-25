@@ -109,8 +109,8 @@ def execute(
         sock = socket.create_connection((host, port), timeout=CONNECT_TIMEOUT_S)
     except OSError as exc:
         raise ConnectionError(
-            f"Blender MCP not reachable on {host}:{port}. Open Blender 5.1+ — "
-            "the add-on is installed and started automatically."
+            f"No open Blender on {host}:{port}, and none is needed: build headless (blender -b, the command from "
+            "blender_live_view). Only when the person asked for the open Blender: blender_status(open_blender=true)."
         ) from exc
     started = time.time()
     try:
@@ -127,7 +127,7 @@ def execute(
                 if crash:
                     raise ConnectionError(
                         f"Blender crashed while running this code ({crash}). Anything not saved in a "
-                        ".blend is gone; Ducky restarts Blender on the next Blender call. Save with "
+                        ".blend is gone; blender_status(open_blender=true) starts Blender again. Save with "
                         "bpy.ops.wm.save_as_mainfile(filepath=..., copy=True) before exporting, and "
                         "never write a new scene with bpy.data.libraries.write."
                     ) from exc

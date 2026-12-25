@@ -20,7 +20,7 @@ from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
 from . import crew, history, live_view, studio
-from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, installed_blender_exe, needs_upgrade_warning, plugin_root
+from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, installed_blender_exe, needs_upgrade_warning, plugin_root, run_headless
 
 log = logging.getLogger("uefn.plugin.blender")
 PLUGIN_ID = "blender"
@@ -158,14 +158,19 @@ _FASTER_HINT = (
     "Read skill_read_subskill('blender', 'live_view') before you split the work."
 )
 
+_DEFAULT_HINT = (
+    "Work headless, always: blender -b in a terminal or your sandbox. Never open Blender and never use the person's open one, "
+    "unless the person asked for that in their own words."
+)
+
 # %LOCALAPPDATA% differs inside a chat's sandbox: agents expand it in their own shell.
 _HEADLESS_HINT = (
-    "Running Blender yourself (blender -b, in a terminal or sandbox)? The person can only watch it live when you "
+    "The person can only watch your headless run live when you "
     "load the watcher first: blender -b --python \"$env:LOCALAPPDATA\\UEFN-Ducky\\blender_live\\uefn_ducky_live.py\" "
     "--python your_script.py (also with --factory-startup). In a long script call "
     "bpy.context.view_layer.update() after each part so it shows up right then."
     if os.name == "nt" else
-    "Running Blender yourself (blender -b)? The person can only watch it live when you load the watcher first: "
+    "The person can only watch your headless run live when you load the watcher first: "
     "blender -b --python \"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py\" "
     "--python your_script.py. In a long script call bpy.context.view_layer.update() after each part."
 )
@@ -385,7 +390,7 @@ def register(api) -> None:
 
     def _heal() -> None:
         try:
-            # Deploy only: Ducky starting never opens or restarts Blender (blender_status does).
+            # Deploy only: Ducky starting never opens or restarts Blender (blender_status(open_blender=True) does).
             api.log(f"addon heal: {ensure_live(start=False)}")
         except Exception as exc:
             api.log(f"addon heal failed: {exc}")
@@ -492,8 +497,10 @@ def register(api) -> None:
     api.register_panel_rpc("studio_open_file", lambda path="": studio.open_file(path))
 
     @api.tool(name="blender_status", intent=r"\bblender\b")
-    def blender_status() -> str:
-        """Ping the official Blender MCP add-on (Blender 5.1+), report deploy paths and how the person watches live."""
+    def blender_status(open_blender: bool = False) -> str:
+        """Where Blender (5.1+) is installed, whether the person has it open, and the command for headless runs.
+        Build headless (blender -b): that is the default for every job, and connected: false is fine for it.
+        open_blender=True starts or restarts the Blender window. Only when the person asked to work in the open Blender."""
         _show(_calling_chat())
         host, port = _host_port()
         warning = needs_upgrade_warning()
@@ -501,6 +508,8 @@ def register(api) -> None:
             "host": host,
             "port": port,
             "requires_blender": f"{MIN_BLENDER}+",
+            "default": _DEFAULT_HINT,
+            "blender_exe": installed_blender_exe(),
             "headless": _HEADLESS_HINT,
         }
         try:
@@ -508,7 +517,7 @@ def register(api) -> None:
         except Exception:
             log.debug("placing the headless watcher failed", exc_info=True)
         try:
-            heal = ensure_live()
+            heal = ensure_live(start=open_blender)
             payload["heal"] = {
                 "ok": heal.get("ok"),
                 "online": heal.get("online"),
@@ -518,13 +527,15 @@ def register(api) -> None:
             payload["heal_error"] = str(exc)
         try:
             resp = _execute("import bpy\nresult = {'ok': True, 'blender': bpy.app.version_string, 'file': bpy.data.filepath}")
-            payload.update({"connected": True, **resp["result"], "hint": "Ready."})
+            payload.update({"connected": True, **resp["result"],
+                            "hint": "The person's Blender is open. Leave it alone and build headless, unless they asked for work in it."})
         except Exception as exc:
             payload.update(
                 {
                     "connected": False,
                     "detail": str(exc),
-                    "hint": f"Open Blender {MIN_BLENDER}+. The add-on is installed automatically.",
+                    "hint": "No Blender window is open, and none is needed: build headless. "
+                            "The person asked for the open Blender? blender_status(open_blender=true) starts it.",
                 }
             )
         if warning:
@@ -539,7 +550,8 @@ def register(api) -> None:
     def blender_live_view(item: str = "") -> str:
         """Show the person your Blender work live: puts the Watch in 3D button above this chat. Call it first in
         every Blender job, with item = the name of what you build ("Hypercar"). Several agents on one model pass the
-        same item: the person sees all their parts in one 3D view, with a named cursor per agent. Returns the exact command for headless runs (blender -b), which the person can only
+        same item: the person sees all their parts in one 3D view, with a named cursor per agent. Work headless (blender -b),
+        never in an open Blender unless the person asked for it. Returns the exact command, which the person can only
         watch with it, and headless_seen: whether such a run of this chat is really being shown."""
         chat = _calling_chat()
         item = crew.set_item(_folder, chat, item)
@@ -553,7 +565,8 @@ def register(api) -> None:
         return _dumps({
             "ok": True,
             "button": "Watch in 3D now floats above this chat. The person closed it? /blender watch brings it back: never reopen it yourself.",
-            "open_blender": "blender_execute_blender_code shows up by itself after every call: one part per call.",
+            "default": _DEFAULT_HINT,
+            "blender_exe": installed_blender_exe(),
             "headless": _HEADLESS_HINT,
             "headless_seen": seen,
             "item": item or "Not named: call again with item, so the view says what you build.",
@@ -563,8 +576,8 @@ def register(api) -> None:
 
     @api.tool(name="blender_redeploy_addon", intent=r"\bblender\b")
     def blender_redeploy_addon() -> str:
-        """Re-copy the official MCP add-on into Blender 5.1+ user folders and start it."""
-        return _dumps(ensure_live())
+        """Re-copy the official MCP add-on into Blender 5.1+ user folders. Never opens Blender."""
+        return _dumps(ensure_live(start=False))
 
     @api.tool(name="blender_get_scene_info", intent=r"\bblender\b")
     def blender_get_scene_info() -> str:
@@ -636,12 +649,13 @@ def register(api) -> None:
 
     @api.tool(name="blender_execute_blender_code", intent=r"\bblender\b")
     def blender_execute_blender_code(code: str) -> str:
-        """Run Python inside Blender (official MCP add-on).
+        """Run Python inside the person's open Blender (official MCP add-on). Only when they asked for work in the
+        open Blender: every other job runs headless (blender -b, the command from blender_live_view).
 
         Contract: `import bpy`; assign a JSON-friendly dict to `result`; print() comes back as stdout;
         no sys.exit / quit. One named object per call (primitive, rename, material, or join) — never a whole
         asset in one script; the ledger records one revertable row per call. The person watches each call build live
-        (Watch in 3D). Running blender -b yourself instead? They see nothing unless you use blender_live_view's command.
+        (Watch in 3D).
         """
         _announce("start")
         phase, summary, parts = "error", "", []
@@ -672,13 +686,17 @@ def register(api) -> None:
 
     @api.tool(name="blender_get_python_api_docs", intent=r"\bblender\b")
     def blender_get_python_api_docs(identifier: str) -> str:
-        """Live bpy API docs from the running Blender: `bpy.ops.mesh.primitive_cube_add`, `bpy.types.Object`,
+        """Live bpy API docs, from a headless Blender when none is open: `bpy.ops.mesh.primitive_cube_add`, `bpy.types.Object`,
         `bmesh.ops.bevel`. End with `*` to discover names (`bpy.ops.mesh.primitive_*`). Use before inventing an operator."""
         ident = identifier.strip()
         if not ident or any(c in ident for c in " ()[]\"'\n;"):
             return "Error: pass a dotted identifier such as bpy.ops.mesh.primitive_cube_add or bpy.types.Mesh.*"
+        code = _API_DOCS_CODE.replace("IDENT", json.dumps(ident))
         try:
-            return _dumps(_execute(_API_DOCS_CODE.replace("IDENT", json.dumps(ident)), strict_json=False)["result"])
+            try:
+                return _dumps(_execute(code, strict_json=False)["result"])
+            except ConnectionError:  # nobody has Blender open: that is the normal case
+                return _dumps(run_headless(code))
         except Exception as exc:
             return f"Error reading API docs for {ident}: {exc}"
 

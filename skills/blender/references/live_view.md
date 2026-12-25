@@ -1,6 +1,6 @@
 ---
 description: "Show the person your Blender work live (Watch in 3D): call blender_live_view first, share one item name when several agents build one model, and load the watcher in every headless blender -b run, background script or job runner"
-keywords: "quick helper, quick-helper, helpers, look up, speed up, headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor, notes, comment, feedback on the 3D view"
+keywords: "check picture, render without a window, screenshot headless, quick helper, quick-helper, helpers, look up, speed up, headless, background, blender -b, --factory-startup, --python, watch, live view, preview, sandbox, job runner, several agents, sub-agents, subagent, parallel, fastest, team, multi agent, /blender watch, same model, cursor, notes, comment, feedback on the 3D view"
 metadata:
   label: "Live view"
 ---
@@ -9,7 +9,7 @@ metadata:
 
 The **Watch in 3D** button above the chat opens a look-only 3D view of your scene. New parts build themselves on screen, reshaped parts morph, moved parts glide. Always show it: call `blender_live_view(item="Hypercar")` before the first modeling step.
 
-The view's title is the `item`. A cursor with your chat's name goes to the part you are on, and the status line says the part's name. So name every object when you create it. In a call that edits existing objects, use their names (`bpy.data.objects["wheel_FL"]`): your cursor goes there while the call runs.
+The view's title is the `item`. A cursor with your chat's name goes to the part you are on, and the status line says the part's name. So name every object when you create it.
 
 A time-lapse button plays the whole build from the first part to now, by everyone on the item. It is made from your runs: finished parts under stable names, one after the other, give a good one.
 
@@ -28,9 +28,9 @@ In the view the person clicks a part, writes a note, adds pictures or files, and
 3. You lead other agents? Decide per note: do small fixes yourself, and give a note about someone's part to the agent who made it, or to a new sub-agent when that one is gone. Pass on the words, the spot and the file paths. A walled sandbox can't open another chat's files: put a copy in it.
 4. Answer per note number what you changed.
 
-## Open Blender
+## Headless is the default, always
 
-Nothing else to do. The view updates after every `blender_execute_blender_code` call, never in the middle of one, so make one part per call.
+Every job runs headless ("Headless runs" below), alone or in a team. Never open Blender and never use the person's open one, unless they asked for that in their own words. Then the view updates after every `blender_execute_blender_code` call, never in the middle of one, so make one part per call, and name the objects you edit in the code: your cursor goes to them.
 
 ## Quick helpers: never look things up alone
 
@@ -52,7 +52,7 @@ Count the parts that can be made without waiting for each other, then take the f
 
 | The job | Do it like this |
 |---|---|
-| 1 to 3 simple parts | Alone, one part per call. A helper costs more time than it saves |
+| 1 to 3 simple parts | Alone, one headless script per part. A helper costs more time than it saves |
 | Many parts you can already describe exactly (sizes, position, style) | **Alone, in parallel:** one script per part, up to 4 headless runs at once. Fastest and cheapest: no second agent has to read anything |
 | Big parts that each need their own looking, judging and fixing (body, interior, engine) | **One sub-agent per part**, at most as many as there are such parts |
 | Several such areas that are big themselves | **Agents with their own sub-agents:** one lead per area, each lead splits its area by this same table |
@@ -78,8 +78,8 @@ Every agent calls `blender_live_view` with the **same `item`**. The person sees 
 1. **Split first.** One agent owns each part. Write down which parts each agent makes, the shared origin, the units and the sizes where parts meet.
 2. **Build each part at its final place**, not at the origin: the view joins the scenes as they are.
 3. **Object names are unique over the whole team** (`seat_L`, never `Cube`). Two runs with the same name in the same place, or with the same shape, count as one part, and the newest version shows.
-4. **All in the open Blender, or all headless.** The view shows one or the other. In the open Blender calls run one after another, so short calls let the others work. Headless agents work at the same time: that is faster for big models.
-5. Headless: each agent has its own script and its own `.blend`, and never saves over another agent's file. One agent appends all the files into the final scene at the end.
+4. **Everyone headless.** The view shows headless runs or the open Blender, never both together, and headless agents work at the same time.
+5. Each agent has its own script and its own `.blend`, and never saves over another agent's file. One agent appends all the files into the final scene at the end.
 6. Name scripts after their part: `front_wheel.py`, not `job2.py`.
 
 ## Headless runs
@@ -93,6 +93,45 @@ blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live
 - In a Python job runner: `os.path.expandvars(r"%LOCALAPPDATA%\UEFN-Ducky\blender_live\uefn_ducky_live.py")`, on Linux and macOS `~/.cache/UEFN-Ducky/blender_live/uefn_ducky_live.py` (or under `$LOCALAPPDATA` when it is set).
 - Expand the path where Blender runs: a sandbox has its own `LOCALAPPDATA`, and `blender_live_view` puts the file into this chat's.
 - Call `bpy.context.view_layer.update()` after each finished part. A script that only uses `bpy.data` tells Blender nothing until it saves, renders or ends, so without it everything appears at once at the end.
+
+## See your work
+
+There is no window to take a screenshot of. Render a small picture at the end of your script and open it with `view_image`. Workbench takes a second and needs no lights or materials:
+
+```python
+import math
+import bpy
+from mathutils import Euler, Vector
+
+def look(path, turn=45, tilt=70, size=900):
+    """One check picture of everything visible. turn 0 = front, 90 = right side; tilt 90 = eye level, 0 = from above."""
+    scene = bpy.context.scene
+    bpy.context.view_layer.update()
+    pts = [o.matrix_world @ Vector(c) for o in scene.objects if o.type in {"MESH", "CURVE", "FONT"} and not o.hide_render for c in o.bound_box]
+    low, high = (Vector(f(p[i] for p in pts) for i in range(3)) for f in (min, max))
+    far = max((high - low).length, 0.01)
+    cam = bpy.data.objects.new("check_cam", bpy.data.cameras.new("check_cam"))
+    scene.collection.objects.link(cam)
+    cam.data.type, cam.data.ortho_scale, cam.data.clip_start, cam.data.clip_end = "ORTHO", far * 1.05, far * 0.01, far * 4
+    cam.rotation_euler = Euler((math.radians(tilt), 0, math.radians(turn)))
+    cam.location = (low + high) / 2 + cam.rotation_euler.to_matrix() @ Vector((0, 0, far * 2))
+    r, before = scene.render, (scene.camera, scene.render.engine)
+    scene.camera, r.engine = cam, "BLENDER_WORKBENCH"
+    r.resolution_x = r.resolution_y = size
+    r.resolution_percentage, r.image_settings.file_format, r.filepath = 100, "PNG", path
+    shade = scene.display.shading
+    shade.light, shade.color_type, shade.show_cavity = "STUDIO", "MATERIAL", True
+    bpy.ops.render.render(write_still=True)
+    scene.camera, r.engine = before
+    bpy.data.cameras.remove(cam.data)  # takes the camera object with it
+
+look(r"C:\full\path\to\check_front.png", turn=0, tilt=90)
+look(r"C:\full\path\to\check_34.png")
+```
+
+- Save the `.blend` before the pictures, and give a full path: a relative one lands next to Blender.
+- One part alone: set `hide_render` on the others. Materials and light: the same camera with `BLENDER_EEVEE`, a light and a world. A Linux machine without a display renders with `CYCLES`.
+- Sizes, triangle counts, flipped faces: `print()` them. Pictures can't measure.
 
 ## Check it
 

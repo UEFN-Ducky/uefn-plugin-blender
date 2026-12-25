@@ -15,6 +15,8 @@ metadata:
 
 # Animation
 
+**Always headless (HARD):** work in `blender -b` runs. Never open Blender or use the person's open one, unless they asked for it in their own words (`blender` → `core`, "Always headless": also how to read recipes that name `blender_execute_blender_code` or a screenshot).
+
 **Always show it live (HARD):** call `blender_live_view(item="<what you build>")` before you start; several agents on one model pass the same item. A headless `blender -b` run is invisible to the person without the command it returns (`blender` → `live_view`).
 
 Game-ready motion with clean keyframes. Readable silhouettes in motion. Engine-compatible export.

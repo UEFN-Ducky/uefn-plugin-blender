@@ -13,6 +13,7 @@ Socket is locked to localhost:9876 — no user-facing host/port.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import shutil
 import socket
@@ -461,6 +462,25 @@ def _mac_blender_exe(bases: list[Path] | None = None) -> str:
     return max(found)[1] if found else ""
 
 
+def run_headless(code: str, timeout: float = 240.0) -> dict[str, Any]:
+    """``result`` of ``code``, from a Blender without a window that ends right after."""
+    exe = installed_blender_exe()
+    if not exe:
+        raise RuntimeError(f"Blender {MIN_BLENDER} or newer isn't installed")
+    mark = "UEFN_DUCKY_RESULT "
+    script = f"{code}\nimport json\nprint({mark!r} + json.dumps(result, default=str), flush=True)\n"
+    r = subprocess.run(
+        [exe, "-b", "--factory-startup", "--python-exit-code", "1", "--python-expr", script],
+        stdin=subprocess.DEVNULL, capture_output=True, text=True, encoding="utf-8", errors="replace",
+        timeout=timeout, **_win_no_window_kwargs(),
+    )
+    for line in r.stdout.splitlines():
+        if line.startswith(mark):
+            return json.loads(line[len(mark):])
+    said = [ln.strip() for ln in (r.stderr + "\n" + r.stdout).splitlines() if "Error:" in ln]
+    raise RuntimeError(said[0] if said else f"Blender ended with code {r.returncode}")
+
+
 def relaunch_plain_gui_blender() -> dict[str, Any]:
     """Restart untitled Blender GUIs so the startup script can bind :9876, or start one when
     no Blender runs at all (Oct 17 2026: after a PC restart an agent asked for a model and
@@ -577,8 +597,8 @@ def ensure_live(*, root: Path | None = None, roots: list[Path] | None = None, st
     """Deploy if stale, then relaunch an untitled Blender GUI when :9876 is down.
 
     ``start=False`` (Ducky starting up): deploy only. Blender is never opened or restarted
-    then; Oct 18 2026 every Ducky launch opened Blender. An agent asking for Blender
-    (``blender_status``) still opens it."""
+    then; Oct 18 2026 every Ducky launch opened Blender. Agents work headless: only
+    ``blender_status(open_blender=True)``, for a person who asked for it, opens a window."""
     deployed = deploy_addon(root=root, roots=roots)
     online = port_open()
     relaunch: dict[str, Any] | None = None
