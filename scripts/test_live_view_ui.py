@@ -43,7 +43,11 @@ FAKE_POINTER_LOCK = """(() => { let locked = null;
   const set = (el) => { locked = el; setTimeout(() => document.dispatchEvent(new Event("pointerlockchange")), 0); };
   Object.defineProperty(Document.prototype, "pointerLockElement", {configurable: true, get: () => locked});
   Element.prototype.requestPointerLock = function () { set(this); return Promise.resolve(); };
-  Document.prototype.exitPointerLock = () => set(null); })()"""
+  Document.prototype.exitPointerLock = () => set(null);
+  const capture = Element.prototype.setPointerCapture;
+  Element.prototype.setPointerCapture = function (id) {  // a browser refuses this while the pointer is locked
+    if (locked) throw new DOMException("InvalidStateError", "InvalidStateError");
+    return capture.call(this, id); }; })()"""
 
 
 def cube_snapshot(rev: str = "1:1", x: float = 0.0, objects: int = 1) -> dict:
@@ -503,8 +507,9 @@ def test_a_press_right_after_flying_works_while_the_browser_still_holds_the_poin
     # Dec 25 2026: setPointerCapture threw InvalidStateError on a locked pointer, and the app turned the plugin off.
     _app(page)
     _open(page, cube_snapshot())
-    page.evaluate("""() => { const exit = document.exitPointerLock.bind(document);
-        document.exitPointerLock = () => setTimeout(exit, 400); }""")
+    # Asked twice, a browser still lets go once: a second end must not cut the next flight.
+    page.evaluate("""() => { const exit = document.exitPointerLock.bind(document); let going = 0;
+        document.exitPointerLock = () => { going ||= setTimeout(() => { going = 0; exit(); }, 400); }; }""")
     stage = page.locator(".dbl-stage").bounding_box()
     held = "document.pointerLockElement === document.querySelector('.dbl-stage canvas')"
     page.mouse.move(stage["x"] + stage["width"] / 2, stage["y"] + stage["height"] / 2)
