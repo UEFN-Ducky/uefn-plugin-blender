@@ -4,7 +4,8 @@ Two sources, both read by assets/startup/uefn_ducky_live.py inside Blender:
 
 - ``snapshot``: the open Blender, asked over the add-on's socket between the agent's calls.
 - ``feed``: a headless run (``blender -b`` in a terminal or a chat's sandbox), which writes
-  its scene to a folder as it builds.
+  its scene to a folder as it builds. ``together`` puts the runs of several agents who build
+  the same item into one scene, and says who made which part.
 
 The view names what it already has, so it only ever receives new geometry and textures.
 """
@@ -31,6 +32,7 @@ SCRIPT_NAME = "uefn_ducky_live.py"
 FEED_PARTS = ("UEFN-Ducky", "blender_live")
 # A run that wrote nothing for this long was killed: it never says it is done.
 QUIET_S = 180.0
+MAX_RUNS = 12  # of one chat, side by side
 _RECENT_S = 3600.0
 _STALE_S = 600.0
 _ONE_AT_A_TIME = threading.Lock()
@@ -200,20 +202,98 @@ def newest_run(base: Path) -> tuple[Path, float] | None:
     return best
 
 
-def feed(base: Path, known: list[str] | None = None, since: str = "") -> dict[str, Any]:
-    """The newest headless run writing to ``base``. Never raises."""
+def side_by_side(base: Path) -> list[tuple[Path, float, float]]:
+    """(file, start, last write) of the newest run and of the runs that went on at the same time:
+    one agent building parts in parallel. A run that ended before those began is an old version."""
+    rows = []
     try:
-        found = newest_run(base)
-        if found is None:
+        for path in (base / "runs").glob("*.json"):
+            at = path.stat().st_mtime
+            first = path.stem.partition("-")[0]
+            rows.append((path, int(first) / 1000 if first.isdigit() else at, at))
+    except OSError:
+        pass
+    rows.sort(key=lambda r: r[2], reverse=True)
+    out = rows[:1]
+    for row in rows[1:MAX_RUNS]:
+        if row[2] <= min(r[1] for r in out):
+            break
+        out.append(row)
+    return out
+
+
+def _head(path: Path) -> dict[str, Any]:
+    for again in (True, True, False):
+        try:
+            return json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):  # Blender is replacing it this instant
+            if not again:
+                raise
+            time.sleep(0.01)
+    raise AssertionError
+
+
+def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """One scene from several (newest first). A part two runs hold under one name, with the same
+    shape or in the same place, is one part: the newest version, credited to whoever had that shape
+    first. Different parts that share a name are all kept."""
+    kept: dict[str, list[dict[str, Any]]] = {}
+    materials: dict[str, Any] = {}
+    for run in runs:
+        head, names = run["head"], {}
+        for name, material in head["materials"].items():
+            names[name] = name if materials.get(name, material) == material else f"{name}@{run['id']}"
+            materials[names[name]] = material
+        for o in head["objects"]:
+            rows = kept.setdefault(o["id"], [])
+            twin = next((k for k in rows if k["mesh"] == o["mesh"] or k["matrix"] == o["matrix"]), None)
+            if twin is None:
+                rows.append({**o, "materials": [names.get(n) for n in o["materials"]], "by": run["id"], "_start": run["start"]})
+            elif twin["mesh"] == o["mesh"] and run["start"] < twin["_start"]:
+                twin.update(by=run["id"], _start=run["start"])
+    objects = []
+    for name, rows in kept.items():
+        for n, row in enumerate(sorted(rows, key=lambda r: r["by"])):
+            del row["_start"]
+            objects.append({**row, "id": name if n == 0 else f"{name} ({n + 1})"})
+    return objects, materials
+
+
+def feed(base: Path, known: list[str] | None = None, since: str = "") -> dict[str, Any]:
+    """What one chat builds in headless Blender now. Never raises."""
+    return together([{"chat": "", "name": "", "base": base}], known, since)
+
+
+def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: str = "") -> dict[str, Any]:
+    """The headless runs of a crew ({chat, name, base} each) as one scene. Never raises."""
+    try:
+        now, runs, bases = time.time(), [], []
+        for who in crew:
+            rows = side_by_side(who["base"])
+            if rows:
+                bases.append(who["base"])
+            for n, (path, start, at) in enumerate(sorted(rows, key=lambda r: r[1])):
+                head = _head(path)
+                script = str(head.get("script") or "")
+                runs.append({
+                    "id": f"{who['chat']}#{n}", "start": start, "at": at, "head": head, "stem": path.stem, "script": script,
+                    "name": script.removesuffix(".py") if len(rows) > 1 and script else who["name"] or script.removesuffix(".py"),
+                    "running": not head.get("done") and now - at < QUIET_S,
+                })
+        if not runs:
             return {"ok": False, "error": "This run shows nothing yet"}
-        path, at = found
-        head = json.loads(path.read_text(encoding="utf-8"))
-        rev = f"{path.stem}:{head['rev']}"
-        running = not head.get("done") and time.time() - at < QUIET_S
+        runs.sort(key=lambda r: r["at"], reverse=True)
+        rev = hashlib.blake2b("|".join(sorted(f"{r['stem']}:{r['head']['rev']}" for r in runs)).encode(), digest_size=10).hexdigest()
+        state = {
+            "rev": rev, "running": any(r["running"] for r in runs),
+            "agents": [{"id": r["id"], "name": r["name"], "running": r["running"]} for r in runs],
+        }
         if since == rev:
-            return {"ok": True, "same": True, "rev": rev, "running": running}
+            return {"ok": True, "same": True, **state}
+        objects, materials = _merge(runs)
+        head = {k: v for k, v in runs[0]["head"].items() if k in ("file", "scene", "skipped", "script")}
         have = set(known or [])
-        want = dict.fromkeys([o["mesh"] for o in head["objects"]] + [m["image"] for m in head["materials"].values() if "image" in m])
+        want = dict.fromkeys([o["mesh"] for o in objects] + [m["image"] for m in materials.values() if "image" in m])
         blobs: dict[str, dict[str, Any]] = {}
         used = pending = 0
         for key in want:
@@ -223,12 +303,17 @@ def feed(base: Path, known: list[str] | None = None, since: str = "") -> dict[st
                 pending += 1
                 continue
             name = hashlib.blake2b(key.encode(), digest_size=16).hexdigest() + ".bin"
-            try:
-                about, body = _split((base / "blobs" / name).read_bytes())
-            except OSError:  # tidied away under us: the part shows up with the next change
+            about = None
+            for base in bases:
+                try:
+                    about, body = _split((base / "blobs" / name).read_bytes())
+                    break
+                except OSError:  # another agent's, or tidied away: then it shows up with the next change
+                    continue
+            if about is None:
                 continue
             blobs[key] = _for_view(key, about, body)
             used += len(body)
-        return {**_reply(head, blobs), "rev": rev, "pending": pending, "running": running}
+        return {**_reply(head, blobs), "objects": objects, "materials": materials, "pending": pending, **state}
     except Exception as exc:
         return {"ok": False, "error": str(exc) or type(exc).__name__}

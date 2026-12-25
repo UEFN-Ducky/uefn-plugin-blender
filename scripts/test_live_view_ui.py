@@ -190,6 +190,58 @@ def test_a_headless_run_is_read_by_chat_and_never_waits_for_the_open_blender(pag
     assert page.evaluate("window.__calls.at(-1)[1].source") == "headless"
 
 
+def test_every_agent_has_a_named_cursor_on_its_own_part(page) -> None:
+    snap = {**cube_snapshot("run:1", objects=2), "running": True, "script": "car.py", "name": "Hypercar",
+            "agents": [{"id": "a", "name": "Body ducky", "running": True}, {"id": "b", "name": "Wheel ducky", "running": True}]}
+    snap["objects"][0]["by"], snap["objects"][1]["by"] = "a", "b"
+    page.evaluate("s => { window.__snap = s; window.__reply = (p) => p.since === s.rev ? {...window.__snap, same: true, objects: undefined} : s; }", snap)
+    page.evaluate("activity('look', 'c1', {source: 'headless'})")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().cursors.length === 2")
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.wait_for_timeout(300)
+    assert {c["name"]: c["part"] for c in page.evaluate("window.__view.stats().cursors")} == {"Body ducky": "Cube0", "Wheel ducky": "Cube1"}
+    assert page.locator(".dbl-cursor:visible").count() == 2, "they stay on their parts while the agents go on"
+    assert page.locator(".dbl-title").inner_text() == "Hypercar"
+    assert page.locator(".dbl-status").inner_text() == "2 agents: Cube0, Cube1"
+    before = page.locator(".dbl-cursor").first.get_attribute("style")
+    page.wait_for_timeout(1500)
+    assert page.locator(".dbl-cursor").first.get_attribute("style") != before, "it moves over the part"
+    tags = page.locator(".dbl-cursor span")
+    assert tags.nth(0).evaluate("n => n.style.background") != tags.nth(1).evaluate("n => n.style.background")
+    # Done: the cursors leave and nothing keeps drawing.
+    page.evaluate("window.__snap = {...window.__snap, running: false, agents: window.__snap.agents.map(a => ({...a, running: false}))}")
+    page.wait_for_function("window.__view.stats().cursors.length === 0")
+
+
+def test_the_cursor_goes_to_the_part_during_a_call_in_the_open_blender(page) -> None:
+    _open(page, cube_snapshot(objects=3))
+    page.wait_for_function("window.__view.stats().building === 0")
+    page.evaluate("activity('start', 'c1', {name: 'Car ducky', parts: ['Cube1']})")
+    page.wait_for_function("window.__view.stats().cursors[0]?.part === 'Cube1'")
+    assert page.locator(".dbl-title").inner_text() == "Car ducky"
+    assert page.locator(".dbl-status").inner_text() == "Working on Cube1"
+
+
+def test_blenders_own_starting_cube_is_not_shown_as_the_build(page) -> None:
+    snap = cube_snapshot()
+    snap["objects"][0].update(id="Cube", materials=["Material"])
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", snap)
+    page.evaluate("activity('done')")
+    page.click(".dbl-pill")
+    page.wait_for_function("document.querySelector('.dbl-note').textContent === 'Waiting for the first part'")
+    assert page.evaluate("window.__view.stats().objects") == 0
+
+
+def test_the_loading_text_leaves_with_the_first_part(page) -> None:
+    snap = {**cube_snapshot(), "pending": 3}
+    page.evaluate("s => { window.__reply = () => s; }", snap)
+    page.evaluate("activity('done')")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects === 1")
+    page.locator(".dbl-note").wait_for(state="hidden")
+
+
 def test_a_working_chat_finds_its_headless_run_with_no_push_at_all(page) -> None:
     page.evaluate("window.__reply = () => ({ok: true, runs: [{chat: 'c1', at: Date.now()}]})")
     page.wait_for_timeout(6500)

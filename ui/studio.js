@@ -11,7 +11,7 @@
   var waiting = {}, asked = 0;
   var state = { online: false, runs: [], files: [] };
   var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
-  var view = null, since = "", polling = false, timer = 0, listTimer = 0, drawn = {};
+  var view = null, since = "", polling = false, timer = 0, listTimer = 0, drawn = {}, working = [];
   var FOLDER = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>';
   var FILE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3 4 7.5v9L12 21l8-4.5v-9zM4 7.5l8 4.5 8-4.5M12 12v9"/></svg>';
 
@@ -89,10 +89,16 @@
       '><span class="dot ' + dot + '"></span><span class="row__text"><b>' + esc(title) + "</b><span>" + esc(text) + "</span></span></button></div>";
   }
 
+  /** "Working on cowl", or for a team "3 agents: cowl, seat, wheel_FL". */
+  function workText() {
+    return working.length === 1 ? "Working on " + working[0].part
+      : working.length + " agents: " + working.map(function (w) { return w.part; }).join(", ");
+  }
+
   function paint() {
     draw("builds", state.runs.map(function (r) {
       return build("run:" + r.chat, r.running ? "is-live" : "", r.title,
-        (r.running ? "Building" : "Finished " + ago(r.at)) + " · " + r.parts + (r.parts === 1 ? " part" : " parts") + (r.script ? " · " + r.script : ""));
+        (r.item ? r.item + " · " : "") + (r.running ? "Building" : "Finished " + ago(r.at)) + " · " + r.parts + (r.parts === 1 ? " part" : " parts") + (r.script ? " · " + r.script : ""));
     }).join("") + build(OPEN, state.online ? "is-on" : "", "Open Blender", state.online ? "Connected" : "Not running"));
 
     draw("files", !state.files ? '<div class="dk-loading">Looking for files</div>' : state.files.map(function (f) {
@@ -104,9 +110,9 @@
     }).join("") || '<div class="none">Models that Blender saves or exports show up here</div>');
 
     var r = run(), open = pick === OPEN;
-    $("title").textContent = open ? "Open Blender" : r ? r.title : "Blender";
+    $("title").textContent = open ? "Open Blender" : r ? r.item || r.title : "Blender";
     $("dot").className = "dot " + (r && r.running ? "is-live" : open && state.online ? "is-on" : "");
-    $("status").textContent = r ? (r.running ? "Building" : "Finished " + ago(r.at)) + (r.script ? " · " + r.script : "")
+    $("status").textContent = working.length ? workText() : r ? (r.running ? "Building" : "Finished " + ago(r.at)) + (r.script ? " · " + r.script : "")
       : open ? (state.online ? "Connected" : "Not running") : "";
     $("start").hidden = !open || state.online;
     $("save").hidden = !open || !state.online;
@@ -142,6 +148,7 @@
       var live = state.runs.find(function (r) { return r.running; });
       var last = live || state.runs[0]; // newest first
       if (!pick || (!chosen && live)) choose(last && (live || !state.online || Date.now() - last.at < 3600e3) ? "run:" + last.chat : OPEN, false);
+      if (view && pick === OPEN) view.setAgents(state.agents || []);
       paint();
     }, function (err) {
       if (!pick) draw("builds", '<div class="dk-error">' + esc(err.message) + "</div>");
@@ -158,7 +165,7 @@
     return /^rgb/.test(c) ? c : "gray";
   }
 
-  function recolor() { if (view) view.setColors({ line: color("--muted"), highlight: color("--accent") }); }
+  function recolor() { if (view) view.setColors({ line: color("--muted"), highlight: color("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(color) }); }
 
   function note(title, text) {
     $("note").hidden = !title;
@@ -169,11 +176,13 @@
   function start() {
     if (view) view.dispose();
     view = null;
+    working = [];
     $("speed").textContent = "Speed 1x";
     note("Loading the scene");
     try {
       view = window.__duckyBlenderView.createView($("stage"), {
         onSpeed: function (v) { $("speed").textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
+        onWork: function (list) { working = list; paint(); },
       });
     } catch (err) {
       return note("This PC can't show 3D here", err.message);
@@ -197,13 +206,15 @@
       polling = false;
       if (mine !== view) return poll(0);
       var wait = r ? 700 : 1500;
+      if (r) view.setAgents(out.agents || []);
       if (!out.same) {
         view.apply(out);
         since = out.pending ? "" : out.rev;
         wait = out.pending ? 0 : Math.max(wait, out.ms * 10);
         parts();
       }
-      if (out.same || !out.pending) note(view.stats().objects ? "" : "Nothing built yet", "Parts show up here as they are made");
+      var any = view.stats().objects;
+      if (any || out.same || !out.pending) note(any ? "" : "Nothing built yet", "Parts show up here as they are made");
       poll(wait);
     }, function (err) {
       polling = false;

@@ -1,12 +1,14 @@
 /**
  * The build magic: a part materialises along a glowing edge, its wireframe running ahead and
  * sparks coming off; a reshaped part turns from its old shape into the new one behind the
- * same edge; a moved part glides. Every effect ends on the plain shared mesh and materials.
+ * same edge; a moved part glides; a part an agent is on shimmers. Every effect ends on the
+ * plain shared mesh and materials, and glows in the color of the agent who made the part.
  */
 import * as THREE from "three";
 
 const BUILD_MS = 1200;
 const MOVE_MS = 650;
+const WORK_MS = 2200; // one pass of the shimmer
 const MAX_AT_ONCE = 250; // more parts than this simply appear: each effect costs draw calls
 const MAX_WIRE_TRIS = 60_000;
 
@@ -38,6 +40,7 @@ const SHINE = {
 export function createBuildEffects(scene, world, accent) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   let running = [];
+  const shimmers = new Map(); // agent id -> its shimmer
 
   function sweeping(material, uniforms, mode) {
     const m = material.clone();
@@ -93,11 +96,12 @@ export function createBuildEffects(scene, world, accent) {
   }
 
   /** The edge runs up through the part, or along it when the part is flat. */
-  function edge(box) {
+  function edge(node) {
+    const box = node.userData.box;
     const d = box.getSize(new THREE.Vector3());
     const longest = Math.max(d.x, d.y, d.z, 1e-6);
     const axis = d.y > longest * 0.12 ? "y" : d.x >= d.z ? "x" : "z";
-    const glow = accent().clone();
+    const glow = accent(node).clone();
     return {
       longest,
       uniforms: {
@@ -110,7 +114,7 @@ export function createBuildEffects(scene, world, accent) {
 
   function build(node, { delay = 0, from = null } = {}) {
     if (still || running.length >= MAX_AT_ONCE) return;
-    const { uniforms, longest } = edge(node.userData.box);
+    const { uniforms, longest } = edge(node);
     const fx = { node, uniforms, extras: [], clones: [], at: performance.now() + delay, ms: BUILD_MS };
     const copy = (list, mode) => list.map((m) => {
       const c = sweeping(m, uniforms, mode);
@@ -145,11 +149,33 @@ export function createBuildEffects(scene, world, accent) {
   /** A deleted part dissolves. */
   function vanish(node) {
     if (still || running.length >= MAX_AT_ONCE) return;
-    const { uniforms } = edge(node.userData.box);
+    const { uniforms } = edge(node);
     const fx = { node: null, uniforms, extras: [], clones: [], at: performance.now(), ms: BUILD_MS * 0.6 };
     fx.clones = node.userData.dress.map((m) => sweeping(m, uniforms, OLD));
     extra(fx, new THREE.Mesh(node.geometry, [...fx.clones]), node);
     running.push(fx);
+  }
+
+  /** A band of light keeps passing over the part an agent is on (null: none). */
+  function work(id, node, now) {
+    let fx = shimmers.get(id);
+    if (fx && fx.on !== node) {
+      end(fx);
+      shimmers.delete(id);
+      fx = null;
+    }
+    if (!node || still) return;
+    if (!fx) {
+      if (node.geometry.index.count / 3 > MAX_WIRE_TRIS) return;
+      const { uniforms } = edge(node);
+      const base = new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, opacity: 0.4, depthWrite: false });
+      const band = sweeping(base, uniforms, WIRE);
+      base.dispose();
+      fx = { node: null, on: node, uniforms, extras: [], clones: [band], at: now };
+      extra(fx, new THREE.Mesh(node.geometry, band), node);
+      shimmers.set(id, fx);
+    }
+    fx.uniforms.fxEdge.value = -0.2 + (((now - fx.at) / WORK_MS) % 1) * 1.75;
   }
 
   function place(node, matrix) {
@@ -165,6 +191,11 @@ export function createBuildEffects(scene, world, accent) {
   }
 
   function finish(node) {
+    for (const [id, fx] of shimmers) {
+      if (fx.on !== node) continue;
+      end(fx);
+      shimmers.delete(id);
+    }
     running = running.filter((fx) => {
       if (fx.node !== node) return true;
       end(fx);
@@ -192,17 +223,30 @@ export function createBuildEffects(scene, world, accent) {
   }
 
   return {
-    build, move, vanish, finish, step,
+    build, move, vanish, finish, step, work,
+    /** The part of this agent that is building or moving now, and how high its edge is. */
+    active(id, now) {
+      let found = null;
+      for (const fx of running) if (fx.node && fx.node.userData.by === id && now >= fx.at && (!found || fx.at > found.at)) found = fx;
+      if (!found) return null;
+      const u = found.uniforms;
+      return {
+        node: found.node, axis: u ? u.fxAxis.value : new THREE.Vector3(0, 1, 0),
+        level: u ? u.fxLow.value + Math.min(Math.max(u.fxEdge.value, 0), 1) * u.fxSpan.value : 0,
+      };
+    },
     /** The materials a part wears once no effect plays on it. */
     dress(node, list) {
       node.userData.dress = list;
       if (!running.some((fx) => fx.node === node && fx.uniforms)) node.material = list;
     },
-    using: () => running.flatMap((fx) => fx.extras.map((o) => o.geometry)),
+    using: () => [...running, ...shimmers.values()].flatMap((fx) => fx.extras.map((o) => o.geometry)),
     count: () => running.length,
     dispose() {
       running.forEach(end);
+      shimmers.forEach(end);
       running = [];
+      shimmers.clear();
     },
   };
 }

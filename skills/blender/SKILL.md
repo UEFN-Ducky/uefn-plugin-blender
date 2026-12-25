@@ -33,7 +33,7 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 
 | Tool | Use |
 |------|-----|
-| `blender_live_view` | **First call of every Blender job.** Shows the person the Watch in 3D button; returns the headless command and whether your headless run is really seen |
+| `blender_live_view` | **First call of every Blender job.** Pass `item`, the same one for every agent on that model. Shows the person the Watch in 3D button; returns the headless command and whether your headless run is really seen |
 | `blender_status` | Ping + Blender version + open file |
 | `blender_get_scene_info` | **All** objects (name, type, collection, location, dimensions, verts), collections, materials, mode, selection |
 | `blender_get_object_info` | One object: transform, modifiers (with `show_render`), materials, mesh/tri counts, UV layers |
@@ -52,9 +52,11 @@ Not connected → `blender_status` (it heals). Never uv / GitHub / zip installs.
 
 ## Always show your work live (HARD)
 
-1. **Call `blender_live_view` first**, in every Blender job, before you model anything.
+1. **Call `blender_live_view(item="<what you build>")` first**, in every Blender job, before you model anything. The item ("Hypercar") is the title of the view.
 2. Tell the person once, in one line: "Press **Watch in 3D** above the chat to watch."
 3. Work in the open Blender with `blender_execute_blender_code` unless you need a headless run. Never go headless without the watcher below.
+4. **Several agents on one model: every agent passes the same `item`.** The person then sees all parts in one view, with a named cursor per agent. Split the parts first; rules: `live_view`, "Several agents on one model".
+5. **Give every object its real name when you create it** (`wheel_FL`, never `Cube.003`): the view shows the name of the part you are on, and your cursor goes to it.
 
 While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen. It updates after every `blender_execute_blender_code` call by itself, so one part per call looks best.
 
@@ -143,7 +145,7 @@ Ducky bpy + UEFN ship. Load `core` (this file) for the execute contract.
 | Id | When |
 |----|------|
 | `bpy_fundamentals` | bpy data/context/ops model, modes, selection, bmesh, safe scripting |
-| `live_view` | Showing the person your work live, headless `blender -b` runs, job runners, when nothing shows |
+| `live_view` | Showing the person your work live, several agents on one model, headless `blender -b` runs, job runners, when nothing shows |
 | `scene_organization` | Naming `COL_`/`SM_`/`SK_`/`MAT_`, collections, units, orphan purge |
 | `verify_loop` | Screenshot compare discipline, shading modes, turntables |
 | `topology_fundamentals` | Poles, edge flow, n-gons, density — why shading/deform fails |

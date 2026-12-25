@@ -5,6 +5,7 @@
  */
 import * as THREE from "three";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { createCrew } from "./crew.js";
 import { createBuildEffects } from "./effects.js";
 
 const MOVE = {
@@ -13,11 +14,17 @@ const MOVE = {
 };
 const LIFT = { KeyE: 1, KeyQ: -1 };
 const LOOK = 0.0032;
+const CALM_MS = 30; // with only cursors moving, about 30 pictures a second spare the PC
+const IDENTITY = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
 
 const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
 
-function createView(host, { onSpeed } = {}) {
+/** Blender's own starting cube, which nobody built. */
+const untouched = ({ objects: [o, more] }) =>
+  Boolean(o) && !more && o.id === "Cube" && o.materials[0] === "Material" && String(o.matrix) === IDENTITY;
+
+function createView(host, { onSpeed, onWork } = {}) {
   const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
   renderer.setClearAlpha(0);
   renderer.toneMapping = THREE.NeutralToneMapping;
@@ -62,12 +69,17 @@ function createView(host, { onSpeed } = {}) {
   let held = false; // the person picked a part: new parts don't move the camera either
   let disposed = false;
 
-  const effects = createBuildEffects(scene, world, () => accent);
+  let crewList = [];
+  let crew = null;
+  const effects = createBuildEffects(scene, world, (node) => crew?.color(node.userData.by) || accent);
+  crew = createCrew(host, camera, effects, { onWork });
 
   // ------------------------------------------------------------------ drawing
   let frame = 0;
   let last = 0;
+  let calm = false;
   const wake = () => {
+    calm = false;
     if (!frame && !disposed) {
       last = performance.now();
       frame = requestAnimationFrame(tick);
@@ -75,6 +87,10 @@ function createView(host, { onSpeed } = {}) {
   };
 
   function tick(now) {
+    if (calm && now - last < CALM_MS) {
+      frame = requestAnimationFrame(tick);
+      return;
+    }
     frame = 0;
     const dt = Math.min((now - last) / 1000, 0.1);
     last = now;
@@ -96,8 +112,11 @@ function createView(host, { onSpeed } = {}) {
     camera.near = Math.max(size / 4000, 0.0005);
     camera.far = Math.max(far, 10);
     camera.updateProjectionMatrix();
+    camera.updateMatrixWorld();
+    const crewed = crew.step(now, dt);
     renderer.render(scene, camera);
-    if (moving) frame = requestAnimationFrame(tick);
+    calm = crewed && !moving;
+    if (moving || crewed) frame = requestAnimationFrame(tick);
   }
 
   const resizer = new ResizeObserver(() => {
@@ -312,6 +331,7 @@ function createView(host, { onSpeed } = {}) {
 
   /** Shows one snapshot, and builds what is new or changed in front of the person. */
   function apply(snap) {
+    if (untouched(snap)) snap = { ...snap, objects: [] };
     for (const [key, img] of Object.entries(snap.images)) textures.set(key, texture(img));
     for (const [key, mesh] of Object.entries(snap.meshes)) geometries.set(key, geometry(mesh));
     for (const [name, m] of Object.entries(snap.materials)) setMaterial(name, m);
@@ -332,6 +352,7 @@ function createView(host, { onSpeed } = {}) {
         world.add(node);
         nodes.set(o.id, node);
         node.userData.born = born++;
+        node.userData.id = o.id;
       }
       const reshaped = old && old.geometry !== g;
       if (reshaped) effects.finish(node);
@@ -342,6 +363,8 @@ function createView(host, { onSpeed } = {}) {
       effects.dress(node, o.wire ? list.map(() => wire) : list);
       const moved = node.userData.stamp !== stamp;
       if (moved || reshaped) {
+        node.userData.by = o.by ?? crew.owner(o.id, crewList);
+        crew.worked(node.userData.by, node);
         if (moved) effects.finish(node);
         node.userData.stamp = stamp;
         node.matrix.fromArray(o.matrix);
@@ -358,6 +381,7 @@ function createView(host, { onSpeed } = {}) {
     for (const [id, node] of nodes) {
       if (live.has(id)) continue;
       effects.finish(node);
+      crew.forget(node);
       effects.vanish(node);
       world.remove(node);
       nodes.delete(id);
@@ -430,10 +454,18 @@ function createView(host, { onSpeed } = {}) {
   }
 
   /** Grid and highlight colors, as CSS colors the browser already resolved to rgb(). */
-  function setColors({ line, highlight }) {
+  function setColors({ line, highlight, agents = [] }) {
     gridColor = new THREE.Color(line);
     accent = new THREE.Color(highlight);
+    crew.setPalette([accent, ...agents.map((c) => new THREE.Color(c))]);
     if (grid) setGrid(size);
+    wake();
+  }
+
+  /** Who builds this scene: [{id, name, running, parts}], the one who worked last first. */
+  function setAgents(list) {
+    crewList = list;
+    crew.set(list, (id) => nodes.get(id));
     wake();
   }
 
@@ -442,6 +474,7 @@ function createView(host, { onSpeed } = {}) {
     cancelAnimationFrame(frame);
     resizer.disconnect();
     effects.dispose();
+    crew.dispose();
     for (const g of geometries.values()) g.dispose();
     for (const t of textures.values()) t.dispose();
     for (const r of materials.values()) r.solid.dispose();
@@ -459,12 +492,12 @@ function createView(host, { onSpeed } = {}) {
   }
 
   return {
-    apply, setColors, dispose, replay, showPart,
+    apply, setAgents, setColors, dispose, replay, showPart,
     frameAll: () => { held = false; frameAll(false); },
     parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
     focus: () => canvas.focus({ preventScroll: true }),
     known: () => [...geometries.keys(), ...textures.keys()],
-    stats: () => ({ objects: nodes.size, building: effects.count(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
+    stats: () => ({ objects: nodes.size, building: effects.count(), cursors: crew.cursors(), camera: camera.position.toArray(), rotation: camera.rotation.toArray().slice(0, 3), speed }),
   };
 }
 

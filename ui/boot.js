@@ -23,10 +23,11 @@
 
   var chats = {}; // conv id -> {at, running, since, summary, source: "open" | "headless"}
   var shown = ""; // the chat whose Blender the view shows, as "source:conv"
-  var root = null, pill = null, panel = null, stage = null, note = null, status = null, speedLabel = null;
+  var root = null, pill = null, panel = null, stage = null, note = null, title = null, status = null, speedLabel = null;
   var view = null, open = false, big = false;
   var placeTimer = 0, pollTimer = 0, polling = false, session = 0;
   var since = "", dirty = true, offline = false;
+  var working = []; // [{id, name, part}]: which agent is on which part, from the view
 
   // ------------------------------------------------------------------ helpers
   function rpc(method, params) {
@@ -153,7 +154,7 @@
     ".dbl-panel{position:fixed;pointer-events:auto;display:flex;flex-direction:column;overflow:hidden;border:1px solid var(--border);border-radius:var(--radius,12px);background:var(--card);box-shadow:var(--shadow-lg)}",
     ".dbl-panel.is-big{inset:44px 12px 12px;width:auto!important;height:auto!important;left:12px!important;top:44px!important}",
     ".dbl-head{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 6px 0 12px;border-bottom:1px solid var(--border)}",
-    ".dbl-head strong{flex:none;font-weight:600}",
+    ".dbl-head strong{flex:0 1 auto;max-width:50%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:600}",
     ".dbl-status{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--fg-dim)}",
     ".dbl-icon{flex:none;display:grid;place-items:center;width:30px;height:30px;border:0;border-radius:var(--radius-sm,8px);background:none;color:var(--fg-dim);cursor:pointer}",
     ".dbl-icon:hover{background:var(--bg-hover);color:var(--fg)}",
@@ -180,13 +181,14 @@
     panel.setAttribute("aria-label", "Blender live view");
     panel.hidden = true;
     var head = el("div", "dbl-head");
+    title = el("strong", "dbl-title", "Blender");
     status = el("span", "dbl-status");
     status.setAttribute("role", "status");
     var grow = button("dbl-icon dbl-grow", "Bigger", "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7", function () {
       setBig(!big);
     });
     head.append(
-      el("span", "dbl-dot"), el("strong", "", "Blender"), status,
+      el("span", "dbl-dot"), title, status,
       button("dbl-icon dbl-replay", "Replay the build", "M3 12a9 9 0 1 0 3-6.7L3 8M3 3v5h5", function () {
         if (view) { view.replay(); view.focus(); }
       }),
@@ -231,13 +233,30 @@
     if (view) view.focus();
   }
 
+  /** "Working on cowl", or for a team "3 agents: cowl, seat, wheel_FL". */
+  function workText() {
+    if (!working.length) return "Working…";
+    if (working.length === 1) return "Working on " + working[0].part;
+    return working.length + " agents: " + working.map(function (w) { return w.part; }).join(", ");
+  }
+
+  /** The agents in the open Blender, the last one first. A headless reply names its own. */
+  function openAgents() {
+    return Object.keys(chats).filter(function (id) {
+      return chats[id].source === "open" && (chats[id].running || chats[id].parts.length) && Date.now() - chats[id].at < RECENT_MS;
+    }).sort(function (a, b) { return chats[b].at - chats[a].at; }).map(function (id) {
+      return { id: id, name: chats[id].name, running: chats[id].running, parts: chats[id].parts };
+    });
+  }
+
   function paint(problem) {
     if (!root) return;
     var last = chats[current()], running = Boolean(last && last.running);
     pill.classList.toggle("is-running", running);
     panel.classList.toggle("is-running", running);
-    status.textContent = offline ? "Blender isn't open"
-      : running ? "Working…"
+    title.textContent = title.title = (last && (last.item || last.name)) || "Blender";
+    status.textContent = status.title = offline ? "Blender isn't open"
+      : running ? workText()
         : (last && last.summary) || "Up to date";
     if (problem !== undefined) {
       note.textContent = problem;
@@ -285,6 +304,7 @@
       if (mine !== session || !open) return;
       view = lib.createView(stage, {
         onSpeed: function (v) { speedLabel.textContent = "Speed " + (v < 1 ? v.toFixed(2) : v.toFixed(1)).replace(/\.?0+$/, "") + "x"; },
+        onWork: function (list) { working = list; paint(); },
       });
       recolor();
       if (!quiet) view.focus(); // opened by itself: the person may be typing
@@ -295,7 +315,7 @@
   }
 
   function recolor() {
-    if (view) view.setColors({ line: cssColor("--muted"), highlight: cssColor("--accent") });
+    if (view) view.setColors({ line: cssColor("--muted"), highlight: cssColor("--accent"), agents: ["--purple", "--green", "--amber", "--blue", "--red"].map(cssColor) });
   }
 
   /** The person closed it: it doesn't open by itself for this chat again. */
@@ -318,6 +338,7 @@
     clearTimeout(pollTimer);
     if (view) view.dispose();
     view = null;
+    working = [];
     speedLabel.textContent = "Speed 1x";
     place();
     if (!pill.hidden) pill.focus({ preventScroll: true });
@@ -365,12 +386,15 @@
         row.running = Boolean(out.running);
         if (out.running || !out.same) row.at = Date.now();
         if (out.script) row.summary = "Built by " + out.script;
+        if (out.name) row.name = out.name;
+        view.setAgents(out.agents || []);
       } else {
         // It answered, so no call is running: a "done" got lost with a stopped turn.
         Object.keys(chats).forEach(function (id) {
           var c = chats[id];
           if (c.source === "open" && c.running && Date.now() - c.since >= LOST_MS) c.running = false;
         });
+        view.setAgents(openAgents());
       }
       var pace = headless ? HEADLESS_POLL_MS : IDLE_POLL_MS, wait = pace;
       if (!out.same) {
@@ -379,7 +403,8 @@
         if (out.pending) wait = 0;
         else wait = Math.max(pace, out.ms * 10); // a heavy scene is asked for less often
       }
-      if (out.same || !out.pending) paint(view.stats().objects ? "" : "The scene is empty");
+      var any = view.stats().objects;
+      if (any || out.same || !out.pending) paint(any ? "" : "Waiting for the first part");
       poll(dirty ? 0 : wait);
     }, function (err) {
       polling = false;
@@ -396,7 +421,9 @@
     if (event.type === "appearance_changed") return void setTimeout(recolor, 300);
     if (event.type !== "blender_activity" || Date.now() - event.at > RECENT_MS) return;
     var id = event.conv_id || "";
-    var row = chats[id] || (chats[id] = { at: 0, running: false, since: 0, summary: "", source: "open" });
+    var row = chats[id] || (chats[id] = { at: 0, running: false, since: 0, summary: "", source: "open", name: "", item: "", parts: [] });
+    if (event.name) row.name = event.name;
+    if (event.item) row.item = event.item;
     row.at = Math.max(row.at, event.at);
     // Only looking at the open Blender (a status check) never takes the view off a headless run.
     if (event.phase === "look" && event.source !== "headless" && row.source === "headless") return show();
@@ -406,7 +433,7 @@
       row.summary = "";
     }
     if (row.source === "headless") {
-      row.running = !event.replayed; // the open view reads the run itself and corrects this
+      row.running = !event.replayed && event.live !== false; // the open view reads the run itself and corrects this
       show();
       if (row.running) openByItself(id);
       return poll(0);
@@ -415,12 +442,15 @@
       if (event.replayed) return; // history: that call is long over
       row.running = true;
       row.since = Date.now();
+      if (event.parts && event.parts.length) row.parts = event.parts;
     } else if (event.phase === "done" || event.phase === "error") {
       row.running = false;
+      if (event.parts && event.parts.length) row.parts = event.parts;
       if (event.summary) row.summary = event.summary.charAt(0).toUpperCase() + event.summary.slice(1);
       dirty = true;
       poll(0);
     }
+    if (view && shown === "open:") view.setAgents(openAgents()); // the cursor goes to the part during the call
     show();
     if (row.running) openByItself(id);
   }
@@ -436,7 +466,7 @@
       ((out && out.runs) || []).forEach(function (run) {
         var row = chats[run.chat];
         if (row && row.at >= run.at) return;
-        onPush({ type: "blender_activity", conv_id: run.chat, phase: "look", source: "headless", at: run.at });
+        onPush({ type: "blender_activity", conv_id: run.chat, phase: "look", source: "headless", at: run.at, name: run.name, item: run.item });
       });
     }, function () { finding = false; });
   }

@@ -99,6 +99,55 @@ def test_a_folder_without_runs_is_an_answer(tmp_path: Path) -> None:
     assert lv.feed(tmp_path)["ok"] is False
 
 
+def _run(base: Path, stem: str, parts: dict[str, str], *, at: float, script: str = "", color: float = 0.5, done: bool = False) -> None:
+    """A headless run as uefn_ducky_live.py writes it: parts are name -> shape, each at its own place."""
+    (base / "runs").mkdir(parents=True, exist_ok=True)
+    (base / "blobs").mkdir(exist_ok=True)
+    for mesh in parts.values():
+        about = json.dumps({"verts": 1, "tris": 1, "uv": False, "groups": []}).encode()
+        name = lv.hashlib.blake2b(f"mesh:{mesh}".encode(), digest_size=16).hexdigest()
+        (base / "blobs" / f"{name}.bin").write_bytes(struct.pack("<I", len(about)) + about + bytes(28))
+    objects = [{"id": n, "mesh": f"mesh:{m}", "materials": ["Paint"], "matrix": [n], "wire": False} for n, m in parts.items()]
+    path = base / "runs" / f"{stem}.json"
+    path.write_text(json.dumps({"rev": 1, "done": done, "objects": objects, "script": script, "materials": {"Paint": {"color": [color] * 3}}}))
+    os.utime(path, (at, at))
+
+
+def test_agents_on_one_item_become_one_scene(tmp_path: Path) -> None:
+    now = time.time()
+    start = lambda ago: f"{int((now - ago) * 1000)}-1"  # noqa: E731
+    _run(tmp_path / "a", start(50), {"tub": "t1", "seat": "s1"}, at=now - 5, color=0.1)
+    # The second agent loaded the first one's tub, changed the seat and added a wheel.
+    _run(tmp_path / "b", start(20), {"tub": "t1", "seat": "s2", "wheel": "w"}, at=now - 1, color=0.9, done=True)
+    crew = [{"chat": "a", "name": "Body", "base": tmp_path / "a"}, {"chat": "b", "name": "Wheels", "base": tmp_path / "b"}]
+    out = lv.together(crew)
+    assert {o["id"]: (o["mesh"], o["by"]) for o in out["objects"]} == {
+        "tub": ("mesh:t1", "a#0"), "seat": ("mesh:s2", "b#0"), "wheel": ("mesh:w", "b#0")}
+    assert set(out["meshes"]) == {"mesh:t1", "mesh:s2", "mesh:w"}, "geometry comes from every agent's folder"
+    assert [(a["name"], a["running"]) for a in out["agents"]] == [("Wheels", False), ("Body", True)] and out["running"]
+    again = lv.together(crew, list(out["meshes"]), out["rev"])
+    assert again["same"] and len(again["agents"]) == 2
+    # Same name, other shape, other place: two parts. Their paints differ too.
+    _run(tmp_path / "a", start(50), {"Cube": "c1"}, at=now, color=0.1)
+    head = json.loads((tmp_path / "b" / "runs" / f"{start(20)}.json").read_text())
+    head["objects"] = [{**head["objects"][0], "id": "Cube", "mesh": "mesh:w", "matrix": ["elsewhere"]}]
+    (tmp_path / "b" / "runs" / f"{start(20)}.json").write_text(json.dumps(head))
+    out = lv.together(crew)
+    assert sorted(o["id"] for o in out["objects"]) == ["Cube", "Cube (2)"]
+    paints = [out["materials"][o["materials"][0]]["color"][0] for o in sorted(out["objects"], key=lambda o: o["by"])]
+    assert paints == [0.1, 0.9]
+
+
+def test_one_agents_parallel_runs_show_together_and_old_ones_do_not(tmp_path: Path) -> None:
+    now = time.time()
+    _run(tmp_path, f"{int((now - 900) * 1000)}-1", {"old": "o"}, at=now - 600, script="old.py", done=True)
+    _run(tmp_path, f"{int((now - 60) * 1000)}-2", {"door": "d"}, at=now - 20, script="door.py", done=True)
+    _run(tmp_path, f"{int((now - 50) * 1000)}-3", {"hood": "h"}, at=now - 1, script="hood.py")
+    out = lv.feed(tmp_path)
+    assert sorted(o["id"] for o in out["objects"]) == ["door", "hood"]
+    assert sorted((a["name"], a["running"]) for a in out["agents"]) == [("door", False), ("hood", True)]
+
+
 class _Api:
     def __init__(self, folder: Path) -> None:
         self.folder, self.tools, self.rpcs, self.probe = folder, {}, {}, None
@@ -128,6 +177,7 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     pushed: list[dict] = []
     host = type(sys)("backend.plugin_api")
     host.push_ui_event, host._resolve_ask_user_conv_id = pushed.append, lambda: "chat-9"
+    host.load_conversation_meta = lambda chat: type("Meta", (), {"title": f"Title {chat}"})()
     monkeypatch.setitem(sys.modules, "backend.plugin_api", host)
     monkeypatch.setattr(plugin, "ensure_live", lambda **_kw: {})
     monkeypatch.setattr(plugin, "plugin_root", lambda: HERE.parent)
@@ -145,6 +195,15 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     assert [e["phase"] for e in pushed] == ["start", "done", "start", "error"]
     assert {(e["type"], e["plugin_id"], e["conv_id"], e["source"]) for e in pushed} == {
         ("blender_activity", "blender", "chat-9", "open")}
+
+    # The cursor goes to the parts a script names, and to the ones it adds.
+    pushed.clear()
+    scenes = iter([["tub", "seat"], ["tub", "seat", "wheel"]])
+    monkeypatch.setattr(plugin, "_execute", lambda code, **_kw: {"result": {"names": next(scenes) if "o.name for" in code else []}})
+    api.tools["blender_execute_blender_code"]("bpy.data.objects['tub'].scale.x = 2")
+    assert [(e["phase"], e["parts"]) for e in pushed] == [("start", []), ("start", ["tub"]), ("done", ["tub", "wheel"])]
+    assert pushed[0]["name"] == "Title chat-9"
+    assert [(a["id"], a["running"]) for a in api.rpcs["studio"]()["agents"]] == [("chat-9", False)]
 
     # A headless run in another chat's sandbox: found by the connection check, once per change.
     pushed.clear()
@@ -169,6 +228,18 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     out = api.rpcs["live_view"](known=[], since="", source="headless", chat="chat-1")
     assert out["ok"] and out["script"] == "car.py" and out["running"] is False
     assert api.rpcs["live_view"](source="headless", chat="../x")["ok"] is False, "only a chat's own sandbox"
+    assert out["name"] == "Title chat-1"
+
+    # Two chats that name the same item watch the same build, also the one that runs nothing itself.
+    json.loads(api.tools["blender_live_view"](item=" Hypercar "))
+    host._resolve_ask_user_conv_id = lambda: "chat-3"
+    assert api.rpcs["live_view"](source="headless", chat="chat-3")["ok"] is False
+    told = json.loads(api.tools["blender_live_view"](item="hypercar"))
+    assert told["same_item_agents"] == ["Title chat-1"] and told["headless_seen"] is False
+    assert (pushed[-1]["source"], pushed[-1]["item"]) == ("headless", "hypercar")
+    assert {r["chat"] for r in api.rpcs["live_runs"]()["runs"]} == {"chat-1", "chat-3"}
+    shared = api.rpcs["live_view"](source="headless", chat="chat-3")
+    assert shared["ok"] and shared["name"] == "hypercar" and [a["id"] for a in shared["agents"]] == ["chat-1#0"]
 
 
 # Everything below runs in a Blender of its own (background, factory settings): never the

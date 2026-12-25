@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import tempfile
 import threading
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from .connection import DEFAULT_HOST, DEFAULT_PORT, execute
-from . import live_view, studio
+from . import crew, live_view, studio
 from .deploy_addon import MIN_BLENDER, blender_user_roots, ensure_live, needs_upgrade_warning, plugin_root
 
 log = logging.getLogger("uefn.plugin.blender")
@@ -69,11 +70,35 @@ def _calling_chat() -> str:
         return ""
 
 
-def _announce(phase: str, summary: str = "", *, chat: str | None = None, source: str = "open") -> None:
+_folder = ""  # the plugin's own data folder, set by register
+_crew: dict[str, dict[str, Any]] = {}  # chat -> who works in the open Blender, for the Blender tab
+_CREW_S = 600.0
+
+
+def _open_agents() -> list[dict[str, Any]]:
+    """The agents in the open Blender lately, the last one first."""
+    now = time.time()
+    rows = [{**r, "id": c} for c, r in list(_crew.items()) if now - r["at"] < _CREW_S]
+    return sorted(rows, key=lambda r: r["at"], reverse=True)
+
+
+def _named_in(code: str, names: list[str] | None) -> list[str]:
+    """The scene's objects a script names: the parts it is about to work on."""
+    quoted = {a or b for a, b in re.findall(r'"([^"\n]+)"|\'([^\'\n]+)\'', code)}
+    return [n for n in names or [] if n in quoted][:8]
+
+
+def _announce(phase: str, summary: str = "", *, chat: str | None = None, source: str = "open",
+              parts: list[str] | None = None, live: bool = True) -> None:
     """Tell the app window which chat is using Blender (ui/boot.js shows the live view button).
     ``start`` / ``done`` / ``error`` surround a call that changes the scene; ``look`` only reads.
-    ``source``: the ``open`` Blender, or a ``headless`` run."""
+    ``source``: the ``open`` Blender, or a ``headless`` run (``live``: it still goes on).
+    ``parts``: the objects the call works on."""
     try:
+        chat = _calling_chat() if chat is None else chat
+        name = studio.chat_title(chat) if chat else ""
+        if phase != "look":
+            _crew[chat] = {"name": name, "running": phase == "start", "parts": parts or [], "at": time.time()}
         try:
             from backend.plugin_api import push_ui_event
         except ImportError:  # app older than backend.plugin_api
@@ -82,7 +107,11 @@ def _announce(phase: str, summary: str = "", *, chat: str | None = None, source:
         push_ui_event({
             "type": "blender_activity",
             "plugin_id": PLUGIN_ID,
-            "conv_id": _calling_chat() if chat is None else chat,
+            "conv_id": chat,
+            "name": name,
+            "item": crew.item_of(_folder, chat) if _folder else "",
+            "parts": parts or [],
+            "live": live,
             "phase": phase,
             "source": source,
             "summary": summary,
@@ -341,6 +370,9 @@ result = out
 
 
 def register(api) -> None:
+    global _folder
+    _folder = api.local_dir("live_view")
+
     def _heal() -> None:
         try:
             # Deploy only: Ducky starting never opens or restarts Blender (blender_status does).
@@ -364,14 +396,15 @@ def register(api) -> None:
 
     def _live_view(known: list[str] | None = None, since: str = "", source: str = "open", chat: str = "") -> dict[str, Any]:
         if source == "headless":
-            local = live_view.sandboxes(live_view.sandbox_roots(), None, studio.DAY_S).get(chat) if chat else None
-            if chat and local is None:
+            feeds = crew.feeds(_folder, chat)
+            if not feeds:
                 return {"ok": False, "error": "This chat's sandbox is gone"}
-            return live_view.feed(live_view.feed_dir(local), known, since)
+            out = live_view.together(feeds, known, since)
+            return {**out, "name": crew.item_of(_folder, chat) or (studio.chat_title(chat) if chat else "")}
         host, port = _host_port()
         return live_view.snapshot(
             lambda code: execute(code, host=host, port=port, timeout=live_view.TIMEOUT_S)["result"],
-            _live_script(), api.local_dir("live_view"), known, since,
+            _live_script(), _folder, known, since,
         )
 
     api.register_panel_rpc("live_view", _live_view)
@@ -380,18 +413,28 @@ def register(api) -> None:
         """Headless runs that wrote something lately. The header's connection check can't find
         them: the app no longer calls it on its own (Dec 25 2026: the button never showed)."""
         _find_headless_runs()
-        now, runs = time.time(), []
+        now, seen = time.time(), {}
         for chat, local in {"": None, **live_view.sandboxes(live_view.sandbox_roots())}.items():
             run = live_view.newest_run(live_view.feed_dir(local))
             if run and now - run[1] < live_view.QUIET_S:
-                runs.append({"chat": chat, "at": int(run[1] * 1000)})
-        return {"ok": True, "runs": runs}
+                for mate in crew.mates(_folder, chat):  # everyone on the item can watch it
+                    seen[mate] = max(run[1], seen.get(mate, 0.0))
+        return {"ok": True, "runs": [
+            {"chat": c, "at": int(at * 1000), "name": studio.chat_title(c) if c else "", "item": crew.item_of(_folder, c)}
+            for c, at in seen.items()]}
 
     api.register_panel_rpc("live_runs", _live_runs)
 
+    def _show(chat: str) -> None:
+        """Puts the button above the chat, on what it built last: the open Blender or a headless run."""
+        at = crew.newest(_folder, chat) if chat else 0.0
+        headless = at > _crew.get(chat, {}).get("at", 0.0)
+        _announce("look", chat=chat, source="headless" if headless else "open", live=time.time() - at < live_view.QUIET_S)
+
     def _studio() -> dict[str, Any]:
         online, detail = _socket_live()
-        return {"ok": True, "online": online, "detail": detail, "runs": studio.runs(), "files": studio.files()}
+        return {"ok": True, "online": online, "detail": detail, "agents": _open_agents(),
+                "runs": [{**r, "item": crew.item_of(_folder, r["chat"])} for r in studio.runs()], "files": studio.files()}
 
     def _studio_save() -> dict[str, Any]:
         path, code = studio.save_code()
@@ -412,7 +455,7 @@ def register(api) -> None:
     @api.tool(name="blender_status", intent=r"\bblender\b")
     def blender_status() -> str:
         """Ping the official Blender MCP add-on (Blender 5.1+), report deploy paths and how the person watches live."""
-        _announce("look")
+        _show(_calling_chat())
         host, port = _host_port()
         warning = needs_upgrade_warning()
         payload: dict[str, Any] = {
@@ -454,19 +497,28 @@ def register(api) -> None:
         return _dumps(payload)
 
     @api.tool(name="blender_live_view", intent=r"\b(blender|watch|live view|headless)\b")
-    def blender_live_view() -> str:
+    def blender_live_view(item: str = "") -> str:
         """Show the person your Blender work live: puts the Watch in 3D button above this chat. Call it first in
-        every Blender job. Returns the exact command for headless runs (blender -b), which the person can only
+        every Blender job, with item = the name of what you build ("Hypercar"). Several agents on one model pass the
+        same item: the person sees all their parts in one 3D view, with a named cursor per agent. Returns the exact command for headless runs (blender -b), which the person can only
         watch with it, and headless_seen: whether such a run of this chat is really being shown."""
         chat = _calling_chat()
-        seen = [r for r in _live_runs()["runs"] if r["chat"] == chat]
-        _announce("look", chat=chat, source="headless" if seen else "open")
+        item = crew.set_item(_folder, chat, item)
+        mates = [c for c in crew.mates(_folder, chat) if c != chat]
+        _find_headless_runs()
+        # The chat's own runs only: a teammate's must not hide that this one's watcher is missing.
+        local = live_view.sandboxes(live_view.sandbox_roots()).get(chat)
+        run = live_view.newest_run(live_view.feed_dir(local)) if local or not chat else None
+        seen = bool(run and time.time() - run[1] < live_view.QUIET_S)
+        _show(chat)
         return _dumps({
             "ok": True,
             "button": "Watch in 3D now floats above this chat.",
             "open_blender": "blender_execute_blender_code shows up by itself after every call: one part per call.",
             "headless": _HEADLESS_HINT,
-            "headless_seen": bool(seen),
+            "headless_seen": seen,
+            "item": item or "Not named: call again with item, so the view says what you build.",
+            "same_item_agents": [studio.chat_title(c) or c for c in mates],
         })
 
     @api.tool(name="blender_redeploy_addon", intent=r"\bblender\b")
@@ -552,17 +604,23 @@ def register(api) -> None:
         (Watch in 3D). Running blender -b yourself instead? They see nothing unless you use blender_live_view's command.
         """
         _announce("start")
-        phase, summary = "error", ""
+        phase, summary, parts = "error", "", []
         try:
             before = _scene_object_names()
+            parts = _named_in(code, before)
+            if parts:
+                _announce("start", parts=parts)
             try:
                 resp = _execute(code, strict_json=False)
             except Exception as exc:
                 return f"Error executing code: {exc}"
-            sidecar = _sidecar_for_execute(before, _scene_object_names())
+            after = _scene_object_names()
+            sidecar = _sidecar_for_execute(before, after)
+            if before is not None:
+                parts = [*parts, *(n for n in after or [] if n not in set(before))][-200:]
             phase, summary = "done", str((sidecar or {}).get("summary") or "")
         finally:
-            _announce(phase, summary)
+            _announce(phase, summary, parts=parts)
         payload: dict[str, Any] = {"ok": True, "result": resp.get("result", {})}
         if resp.get("stdout"):
             payload["stdout"] = resp["stdout"]
