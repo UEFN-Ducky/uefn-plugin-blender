@@ -474,7 +474,7 @@
       var any = view.stats().objects;
       if (any || out.same || !out.pending) paint(any ? "" : view.stats().coming ? "Loading a big model…" : "Waiting for the first part");
       poll(dirty ? 0 : wait);
-    }, function (err) {
+    }).catch(function (err) { // also a scene it can't draw: ask again, never stand still
       polling = false;
       if (mine !== session || !view) return poll(0);
       dirty = true;

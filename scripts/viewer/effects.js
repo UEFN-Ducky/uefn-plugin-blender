@@ -42,6 +42,15 @@ export function createBuildEffects(scene, world, accent, simple) {
   const still = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
   let running = [];
   const shimmers = new Map(); // agent id -> its shimmer
+  const kept = new Map(); // one used material of each kind: its compiled program lives as long as it does
+
+  /** Compiling a program again for every part would stop the picture each time. */
+  function retire(m, newest) {
+    const kind = [m.type, m.customProgramCacheKey(), Boolean(m.map), m.transparent, m.side].join();
+    const old = kept.get(kind);
+    if (!old || newest) kept.set(kind, m); // the newest was compiled for the light of now
+    (newest ? old : old && m)?.dispose();
+  }
 
   function sweeping(material, uniforms, mode) {
     const m = simple(material).clone();
@@ -91,6 +100,7 @@ export function createBuildEffects(scene, world, accent, simple) {
   function extra(fx, object, node) {
     object.matrixAutoUpdate = false;
     object.matrix.copy(node.matrix);
+    object.visible = node.visible;
     world.add(object);
     object.updateMatrixWorld(true);
     fx.extras.push(object);
@@ -117,6 +127,7 @@ export function createBuildEffects(scene, world, accent, simple) {
     if (still || running.length >= MAX_AT_ONCE) return;
     const { uniforms, longest } = edge(node);
     const fx = { node, uniforms, extras: [], clones: [], at: performance.now() + delay, ms: BUILD_MS };
+    node.visible = false; // its turn comes in step(): the graphics card gets one part at a time
     const copy = (list, mode) => list.map((m) => {
       const c = sweeping(m, uniforms, mode);
       fx.clones.push(c);
@@ -150,6 +161,7 @@ export function createBuildEffects(scene, world, accent, simple) {
   /** A deleted part dissolves. */
   function vanish(node) {
     if (still || running.length >= MAX_AT_ONCE) return;
+    node.visible = true;
     const { uniforms } = edge(node);
     const fx = { node: null, uniforms, extras: [], clones: [], at: performance.now(), ms: BUILD_MS * 0.6 };
     fx.clones = node.userData.dress.map((m) => sweeping(m, uniforms, OLD));
@@ -186,9 +198,12 @@ export function createBuildEffects(scene, world, accent, simple) {
 
   function end(fx) {
     if (fx.end) place(fx.node, fx.end);
-    if (fx.node) fx.node.material = fx.node.userData.dress;
+    if (fx.node) {
+      fx.node.material = fx.node.userData.dress;
+      fx.node.visible = true;
+    }
     for (const o of fx.extras) world.remove(o); // geometry is shared: viewer.js owns it
-    for (const m of fx.clones) m.dispose();
+    for (const m of fx.clones) retire(m);
   }
 
   function finish(node) {
@@ -211,6 +226,10 @@ export function createBuildEffects(scene, world, accent, simple) {
       if (t >= 1) {
         end(fx);
         return false;
+      }
+      if (t >= 0 && fx.node && !fx.node.visible) {
+        fx.node.visible = true;
+        for (const o of fx.extras) o.visible = true;
       }
       const k = ease(Math.max(t, 0));
       if (fx.uniforms) fx.uniforms.fxEdge.value = -0.2 + k * 1.75;
@@ -243,12 +262,34 @@ export function createBuildEffects(scene, world, accent, simple) {
     },
     using: () => [...running, ...shimmers.values()].flatMap((fx) => fx.extras.map((o) => o.geometry)),
     count: () => running.length,
+    /** One of every kind of material the effects use, to compile before the first part needs it. */
+    samples() {
+      const { uniforms } = edge({ userData: { box: new THREE.Box3(new THREE.Vector3(), new THREE.Vector3(1, 1, 1)) } });
+      const group = new THREE.Group(), shape = new THREE.PlaneGeometry(1, 1), blank = new THREE.Texture(), own = [];
+      const add = (material, mode) => {
+        const m = sweeping(material, uniforms, mode);
+        material.dispose();
+        own.push(m);
+        group.add(new THREE.Mesh(shape, m));
+      };
+      for (const map of [null, blank]) {
+        for (const transparent of [false, true]) {
+          for (const mode of [NEW, OLD]) add(new THREE.MeshStandardMaterial({ side: THREE.DoubleSide, map, transparent }), mode);
+        }
+      }
+      add(new THREE.MeshBasicMaterial({ wireframe: true, transparent: true, depthWrite: false }), WIRE);
+      own.push(sparks(uniforms, 1));
+      group.add(new THREE.Points(shape, own.at(-1)));
+      return { group, done() { shape.dispose(); blank.dispose(); for (const m of own) retire(m, true); } };
+    },
     shining: () => shimmers.size > 0,
     dispose() {
       running.forEach(end);
       shimmers.forEach(end);
       running = [];
       shimmers.clear();
+      kept.forEach((m) => m.dispose());
+      kept.clear();
     },
   };
 }

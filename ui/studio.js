@@ -243,7 +243,7 @@
       var any = view.stats().objects;
       if (any || out.same || !out.pending) note(any ? "" : "Nothing built yet", "Parts show up here as they are made");
       poll(wait);
-    }, function (err) {
+    }).catch(function (err) { // also a scene it can't draw: ask again, never stand still
       polling = false;
       if (mine !== view) return poll(0);
       since = "";

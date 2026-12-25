@@ -1,4 +1,10 @@
-export const bytes = (b64) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+/** Megabytes at a time come through here while the view moves: a plain loop is many times faster than Uint8Array.from. */
+export function bytes(b64) {
+  if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
+  const text = atob(b64), out = new Uint8Array(text.length);
+  for (let i = 0; i < out.length; i++) out[i] = text.charCodeAt(i);
+  return out;
+}
 
 export function el(tag, cls, text) {
   const n = document.createElement(tag);

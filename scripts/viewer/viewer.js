@@ -21,7 +21,7 @@ const TOOL_KEYS = { KeyV: "select", KeyH: "hand", KeyC: "comment" };
 const CURSORS = { select: "default", hand: "grab", comment: "crosshair" };
 const CLICK_PX = 5; // a press that moves less than this is a click on a part, not a drag
 const LOOK = 0.0032;
-const CALM_MS = 30; // with only cursors moving, about 30 pictures a second spare the PC
+const CALM_MS = 30; // with only a shimmer going on, about 30 pictures a second spare the PC
 const IDENTITY = "1,0,0,0,0,1,0,0,0,0,1,0,0,0,0,1";
 
 const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
@@ -104,10 +104,10 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   // ------------------------------------------------------------------ drawing
   let frame = 0;
   let last = 0;
-  let calm = false;
+  let drawn = 0;
+  let busy = false; // the last picture had something moving in it
   let changed = true; // since the last frame: the picture starts over instead of getting smoother
   function wake() {
-    calm = false;
     changed = true;
     if (!frame && !disposed) {
       last = performance.now();
@@ -118,10 +118,6 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   function tick(now) {
     if (!host.clientWidth) { // hidden: the resizer wakes it up
       frame = 0;
-      return;
-    }
-    if (calm && now - last < CALM_MS) {
-      frame = requestAnimationFrame(tick);
       return;
     }
     frame = 0;
@@ -149,12 +145,18 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
     camera.far = Math.max(far, 10);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld();
-    const crewed = crew.step(now, dt);
+    const crewed = crew.step(now, dt); // HTML over the picture: a cursor on its way needs no new picture
     notes.step();
-    const more = looks.render(camera, !changed && !moving && !effects.shining());
-    changed = false;
-    calm = crewed && !moving && !more;
-    if (moving || crewed || more) frame = requestAnimationFrame(tick);
+    const shining = effects.shining();
+    if (busy && !moving && !shining) changed = true; // what moved is still in the last picture
+    let more = false;
+    if (changed || moving || !shining || now - drawn >= CALM_MS) {
+      more = looks.render(camera, !changed && !moving && !shining);
+      drawn = now;
+      busy = moving || shining;
+      changed = false;
+    }
+    if (moving || crewed || more || shining) frame = requestAnimationFrame(tick);
   }
 
   const resizer = new ResizeObserver(() => {
@@ -179,11 +181,25 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
       if (disposed || want !== asked) return;
       if (look?.pending) again = setTimeout(ask, 1000);
       else if (look?.ok) {
-        looks.set(look);
-        wake();
+        setLook(look);
       }
     }, () => { asked = ""; }); // the next change of the scene asks again
     ask();
+  }
+
+  function setLook(look) {
+    looks.set(look);
+    warm();
+    wake();
+  }
+
+  /** The effects' shaders, ready before the first part builds. They depend on the light. */
+  function warm() {
+    const { group, done } = effects.samples();
+    renderer.setRenderTarget(looks.target);
+    const ready = renderer.compileAsync(group, camera, scene);
+    renderer.setRenderTarget(null);
+    ready.finally(() => { if (!disposed) done(); });
   }
 
   // ------------------------------------------------------------------- camera
@@ -314,7 +330,8 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
       if (drag) return;
       drag = { id: e.pointerId, button: e.button, far: 0 };
       canvas.setPointerCapture(e.pointerId);
-      if (tool === "hand" || e.button !== 0) canvas.style.cursor = "grabbing";
+      if (e.button === 2) hidePointer();
+      else if (tool === "hand" || e.button !== 0) canvas.style.cursor = "grabbing";
     },
     pointermove: (e) => {
       if (!drag || e.pointerId !== drag.id) return;
@@ -322,7 +339,7 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
       if (!dx && !dy) return;
       drag.far += Math.abs(dx) + Math.abs(dy);
       if (drag.button === 0 && tool !== "hand" && drag.far < CLICK_PX) return;
-      canvas.style.cursor = "grabbing";
+      if (drag.button !== 2) canvas.style.cursor = "grabbing";
       touched = true;
       const reach = (size * speed) / 600;
       if (drag.button === 1 || (e.buttons & 3) === 3) {
@@ -375,9 +392,27 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   };
   for (const [name, fn] of Object.entries(on)) canvas.addEventListener(name, fn, { passive: false });
 
+  /** Flying: the pointer is gone, can't hit a screen edge, and is back where it was pressed after. */
+  function hidePointer() {
+    canvas.style.cursor = "none";
+    Promise.resolve(canvas.requestPointerLock?.()).then(freePointer, () => { /* only hidden then */ });
+  }
+
+  function freePointer() {
+    if (!drag && document.pointerLockElement === canvas) document.exitPointerLock();
+  }
+
+  /** The lock is gone while the button is still down: Escape, or another window came up. */
+  function onLock() {
+    if (document.pointerLockElement === canvas) return freePointer();
+    if (drag?.button === 2) release();
+  }
+  document.addEventListener("pointerlockchange", onLock);
+
   function release() {
     if (drag && canvas.hasPointerCapture(drag.id)) canvas.releasePointerCapture(drag.id);
     drag = null;
+    freePointer();
     canvas.style.cursor = CURSORS[tool];
   }
 
@@ -675,6 +710,9 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
 
   function dispose() {
     disposed = true;
+    drag = null;
+    freePointer();
+    document.removeEventListener("pointerlockchange", onLock);
     clearTimeout(again);
     cancelAnimationFrame(frame);
     resizer.disconnect();
@@ -695,10 +733,11 @@ function createView(host, { onWork, onSend, chat, getLook, getPiece, key = "" } 
   }
 
   setTool(tool);
+  warm();
   return {
     apply, setAgents, setColors, dispose, replay, showPart,
     frameAll,
-    setLook: (look) => { looks.set(look); wake(); },
+    setLook,
     /** Puts the camera at a place, looking at another (for checks against Blender's own pictures). */
     camera(at, target) {
       placed = touched = true;

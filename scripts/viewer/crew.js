@@ -1,6 +1,6 @@
 /**
  * The agents at work. Each has a named cursor on the part it is making, which follows the build
- * edge up the part. A part out of sight gets a marker at the border pointing to it, as in a game:
+ * edge up the part and rests on it until the agent goes on. A part out of sight gets a marker at the border pointing to it, as in a game:
  * the camera itself only ever moves when the person moves it or presses Go. A list shows who
  * works on what, sub-agents under the agent that leads them.
  * All of it is HTML over the canvas, so a name is sharp at any distance.
@@ -8,7 +8,6 @@
 import * as THREE from "three";
 import { el } from "./dom.js";
 
-const LINGER_MS = 2500; // a cursor stays this long after its agent stopped
 const TOOLBAR = 50; // markers stay above the toolbar
 const ARROW = "M2 2l6.5 17 2.6-7 7-2.6z";
 const CSS = `
@@ -91,7 +90,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     layer.append(cursor, mark, panel); // the list stays on top
     const a = {
       id, cursor, tag, mark, arrow: cursor.querySelector("path"), index: agents.size, name: "", lead: "", running: false,
-      node: null, on: null, spot: new THREE.Vector3(), at: null, next: 0, seen: 0,
+      node: null, on: null, part: "", spot: new THREE.Vector3(), at: null, next: 0, listed: true, replaced: false,
     };
     agents.set(id, a);
     paint(a);
@@ -121,8 +120,11 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
         a.lead = lead.lead?.id || "";
       }
     }
+    const chats = new Set([...live].map((id) => id.split("#")[0]));
     for (const a of agents.values()) {
-      if (!live.has(a.id)) a.running = false;
+      a.listed = live.has(a.id);
+      a.replaced = !a.listed && chats.has(a.id.split("#")[0]); // another run of the same chat took over
+      if (!a.listed) a.running = false;
       a.tag.textContent = a.name;
     }
     drawList();
@@ -196,7 +198,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
   const goal = new THREE.Vector3(), flat = new THREE.Vector3(), eye = new THREE.Vector3();
 
   /** The cursor on the part, or a marker at the border that points to where the part is. */
-  function put(a, part) {
+  function put(a) {
     const w = host.clientWidth, h = host.clientHeight;
     flat.copy(a.at).project(camera);
     eye.copy(a.at).applyMatrix4(camera.matrixWorldInverse);
@@ -207,7 +209,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
       a.cursor.style.transform = `translate(${((flat.x * 0.5 + 0.5) * w).toFixed(1)}px,${((0.5 - flat.y * 0.5) * h).toFixed(1)}px)`;
       return;
     }
-    const text = `${a.name} · ${part}`;
+    const text = `${a.name} · ${a.part}`;
     if (a.mark.lastChild.textContent !== text) {
       a.mark.lastChild.textContent = text;
       a.mark.title = `Go to ${text}`;
@@ -219,32 +221,36 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
     a.mark.style.transform = `translate(${(w / 2 + x * room - wide / 2).toFixed(1)}px,${(h / 2 + y * room - tall / 2).toFixed(1)}px)`;
   }
 
-  /** One frame; true while a cursor or marker shows. */
+  /** One frame; true while a cursor moves. Between two runs an agent thinks for minutes: its cursor
+   *  rests where it was, also when the next run starts over and the part is gone for a moment. */
   function step(now, dt) {
     let any = false;
     const work = [];
     for (const a of agents.values()) {
       const edge = effects.active(a.id, now);
       const node = edge?.node || a.node;
-      if (a.running || edge) a.seen = now;
-      const shown = node && now - a.seen < LINGER_MS;
-      effects.work(a.id, shown && a.running && !edge ? node : null, now);
-      if (!shown) {
+      const busy = a.running || Boolean(edge);
+      effects.work(a.id, node && a.running && !edge ? node : null, now);
+      if (a.replaced || (!node && !(a.at && a.listed))) {
         a.cursor.hidden = a.mark.hidden = true;
         a.at = a.on = null;
         continue;
       }
-      any = true;
-      if (a.running) work.push({ id: a.id, name: a.name, part: node.userData.id });
-      if (node !== a.on || (!still && now > a.next)) {
+      if (a.running && node) work.push({ id: a.id, name: a.name, part: node.userData.id });
+      if (node && (node !== a.on || (busy && !still && now > a.next))) {
         pickSpot(a, node, edge);
         a.on = node;
+        a.part = node.userData.id;
         a.next = now + (edge ? 200 : 600 + Math.random() * 700);
       }
-      goal.copy(a.spot).applyMatrix4(node.matrixWorld);
+      if (node) goal.copy(a.spot).applyMatrix4(node.matrixWorld);
+      else goal.copy(a.at);
       if (!a.at || still) a.at = goal.clone();
       else a.at.lerp(goal, 1 - Math.exp(-dt * (edge ? 12 : 5)));
-      put(a, node.userData.id);
+      const there = a.at.distanceTo(goal) < camera.position.distanceTo(goal) * 1e-3;
+      if (there && !busy) a.at.copy(goal);
+      if (busy || !there) any = true;
+      put(a);
     }
     const key = JSON.stringify(work);
     if (key !== told) {
@@ -281,7 +287,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made } = {}) {
       agents.forEach(paint);
       drawList();
     },
-    cursors: () => [...agents.values()].filter((a) => a.on).map((a) => ({ id: a.id, name: a.name, part: a.on.userData.id, away: !a.mark.hidden })),
+    cursors: () => [...agents.values()].filter((a) => a.at).map((a) => ({ id: a.id, name: a.name, part: a.part, away: !a.mark.hidden })),
     dispose: () => layer.remove(),
   };
 }

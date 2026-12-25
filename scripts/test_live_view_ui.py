@@ -209,9 +209,33 @@ def test_every_agent_has_a_named_cursor_on_its_own_part(page) -> None:
     assert page.locator(".dbl-cursor").first.get_attribute("style") != before, "it moves over the part"
     tags = page.locator(".dbl-cursor span")
     assert tags.nth(0).evaluate("n => n.style.background") != tags.nth(1).evaluate("n => n.style.background")
-    # Done: the cursors leave and nothing keeps drawing.
+    # The run ended and the agents think about the next one: the cursors rest on their parts.
     page.evaluate("window.__snap = {...window.__snap, running: false, agents: window.__snap.agents.map(a => ({...a, running: false}))}")
-    page.wait_for_function("window.__view.stats().cursors.length === 0")
+    page.wait_for_timeout(4500)
+    assert page.locator(".dbl-cursor:visible").count() == 2
+    rest = page.locator(".dbl-cursor").first.get_attribute("style")
+    page.wait_for_timeout(1500)
+    assert page.locator(".dbl-cursor").first.get_attribute("style") == rest, "at rest nothing moves"
+    # The next run starts over with an empty scene, then makes another part.
+    page.evaluate("""() => { const s = window.__snap = structuredClone(window.__snap); s.rev = 'run:2'; s.running = true;
+        s.agents[0].running = true; s.was = s.objects; s.objects = []; window.__reply = (p) => p.since === window.__snap.rev ? {...window.__snap, same: true} : window.__snap; }""")
+    page.wait_for_function("window.__view.stats().objects === 0")
+    page.wait_for_timeout(300)
+    assert page.locator(".dbl-cursor:visible").count() == 2, "they wait where they were"
+    page.evaluate("""() => { const s = window.__snap = structuredClone(window.__snap); s.rev = 'run:3';
+        s.objects = [{...s.was[1], id: 'door', by: 'a'}]; }""")
+    page.wait_for_function("window.__view.stats().cursors.find(c => c.id === 'a').part === 'door'")
+
+
+def test_a_scene_it_cannot_draw_never_stops_the_view(page) -> None:
+    _open(page, cube_snapshot())
+    broken = cube_snapshot("1:2", objects=2)
+    broken["materials"] = None
+    page.evaluate("s => { window.__reply = () => s; }", broken)
+    page.evaluate("activity('done')")
+    page.wait_for_timeout(1000)
+    page.evaluate("s => { window.__reply = () => s; }", cube_snapshot("1:3", objects=3))
+    page.wait_for_function("window.__view.stats().objects === 3", timeout=15000)
 
 
 def _team(page) -> None:
@@ -352,6 +376,24 @@ def test_flying_moves_the_camera_and_nothing_else(page) -> None:
     assert _camera(page)[:3] == pytest.approx(start[:3], abs=1e-3), "F shows everything again"
     assert page.locator("#t").input_value() == "", "flying never types into the chat"
     assert {c[0] for c in page.evaluate("window.__calls")} == {"live_view", "live_look"}, "the view can only read"
+
+
+def test_the_pointer_is_gone_while_flying_and_back_where_it_was_pressed(page) -> None:
+    _open(page, cube_snapshot())
+    stage = page.locator(".dbl-stage").bounding_box()
+    page.mouse.move(stage["x"] + 200, stage["y"] + 200)
+    page.mouse.down(button="right")
+    # The browser puts a locked pointer back where it was: the lock is all there is to check.
+    page.wait_for_function("document.pointerLockElement === document.querySelector('.dbl-stage canvas')")
+    assert page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "none"
+    page.mouse.move(stage["x"] + 260, stage["y"] + 220, steps=3)
+    assert page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "none"
+    page.mouse.up(button="right")
+    page.wait_for_function("document.pointerLockElement === null")
+    assert page.locator(".dbl-stage canvas").evaluate("n => n.style.cursor") == "default"
+    page.mouse.click(stage["x"] + 200, stage["y"] + 200, button="right")  # let go before the lock is there
+    page.wait_for_timeout(500)
+    assert page.evaluate("document.pointerLockElement === null")
 
 
 def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:

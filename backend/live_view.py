@@ -25,10 +25,13 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-# Bytes of new geometry and textures per reply; the rest comes with the next one.
+# Bytes of new geometry and textures per reply; the rest comes with the next one. The window reads
+# a reply between two pictures, so a big one makes the view stutter; but the open Blender goes over
+# its whole scene for each reply, while a headless run's files are just read.
 BUDGET = 4 * 1024 * 1024
+FEED_BUDGET = 1024 * 1024
 # A mesh or picture bigger than this is only announced; the view fetches it with ``piece``.
-PIECE = 6 * 1024 * 1024
+PIECE = 2 * 1024 * 1024
 MAX_KNOWN = 20_000
 TIMEOUT_S = 8.0
 SCRIPT_NAME = "uefn_ducky_live.py"
@@ -410,7 +413,7 @@ def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: 
         for key in want:
             if key in have:
                 continue
-            if used > BUDGET:
+            if used > FEED_BUDGET:
                 pending += 1
                 continue
             for base in bases:
