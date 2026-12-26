@@ -5,7 +5,7 @@
  * Notes only leave through ``onSend``; Blender is never touched.
  */
 import * as THREE from "three";
-import { el, iconButton } from "./dom.js";
+import { el, iconButton, safe } from "./dom.js";
 
 const MAX_FILE = 50 * 1024 * 1024;
 const SHOT_WIDTH = 1280;
@@ -134,7 +134,7 @@ export function createNotes(host, bar, { camera, world, canvas, key, find, maker
   top.append(names, iconButton("dbl-ghost dbl-close-note", "Close (Esc)", CLOSE, () => { close(); canvas.focus({ preventScroll: true }); }));
   const done = el("button", "dbl-text is-main dbl-done", "Add note");
   done.type = "button";
-  done.onclick = () => { close(); canvas.focus({ preventScroll: true }); };
+  done.onclick = safe(() => { close(); canvas.focus({ preventScroll: true }); });
   const bin = iconButton("dbl-ghost dbl-delete", "Delete this note", TRASH, () => drop(open));
   row.append(iconButton("dbl-ghost dbl-attach", "Attach pictures or files", CLIP, () => picker.click()), bin, el("i"), done);
   box.append(top, text, files, problem, row, picker);
@@ -147,16 +147,16 @@ export function createNotes(host, bar, { camera, world, canvas, key, find, maker
   told.setAttribute("role", "status");
   const count = el("button", "dbl-text dbl-count"), who = el("button", "dbl-text dbl-to"), go = el("button", "dbl-text is-main dbl-go-send", "Send notes");
   for (const b of [count, who, go]) b.type = "button";
-  count.onclick = () => showMenu(menu === "list" ? "" : "list");
-  who.onclick = () => showMenu(menu === "people" ? "" : "people");
-  go.onclick = submit;
+  count.onclick = safe(() => showMenu(menu === "list" ? "" : "list"));
+  who.onclick = safe(() => showMenu(menu === "people" ? "" : "people"));
+  go.onclick = safe(submit);
   send.append(count, who, go);
   bar.bottom.insertBefore(list, bar.bar);
   bar.bottom.insertBefore(told, bar.bar);
   bar.bottom.insertBefore(send, bar.bar);
 
   // Typing here never flies, never reaches the chat box and never fires the app's shortcuts.
-  const keys = (e) => {
+  const keys = safe((e) => {
     if (e.key === "Escape") {
       if (!escape()) return;
       e.preventDefault();
@@ -170,31 +170,32 @@ export function createNotes(host, bar, { camera, world, canvas, key, find, maker
       rows[(rows.indexOf(e.target) + (e.key === "ArrowDown" ? 1 : rows.length - 1)) % rows.length]?.focus();
     }
     e.stopPropagation();
-  };
+  });
   layer.addEventListener("keydown", keys);
   bar.bottom.addEventListener("keydown", keys);
-  text.addEventListener("input", () => {
+  text.addEventListener("input", safe(() => {
     if (!open) return;
     open.text = text.value;
     paint();
-  });
-  picker.addEventListener("change", () => {
-    add([...picker.files]);
+  }));
+  picker.addEventListener("change", safe(() => {
+    const got = [...picker.files];
     picker.value = "";
-  });
-  layer.addEventListener("paste", (e) => {
+    return add(got);
+  }));
+  layer.addEventListener("paste", safe((e) => {
     e.stopPropagation();
     const got = [...(e.clipboardData?.files || [])];
     if (!got.length) return;
     e.preventDefault();
-    add(got);
-  });
+    return add(got);
+  }));
   for (const type of ["dragenter", "dragover", "drop"]) {
-    box.addEventListener(type, (e) => {
+    box.addEventListener(type, safe((e) => {
       e.preventDefault();
       e.stopPropagation();
-      if (type === "drop") add([...e.dataTransfer.files]);
-    });
+      if (type === "drop") return add([...e.dataTransfer.files]);
+    }));
   }
 
   async function add(got) {
@@ -236,7 +237,7 @@ export function createNotes(host, bar, { camera, world, canvas, key, find, maker
   function pin(note) {
     note.pin = el("button", "dbl-pin");
     note.pin.type = "button";
-    note.pin.onclick = () => show(note, true);
+    note.pin.onclick = safe(() => show(note, true));
     pins.appendChild(note.pin);
   }
 
@@ -356,22 +357,22 @@ export function createNotes(host, bar, { camera, world, canvas, key, find, maker
       pick.type = "button";
       pick.append(el("span", "", `${notes.indexOf(n) + 1}. ${n.text.trim() || plural(n.files.length, "file")}`), el("em", "", n.part || "The whole model"));
       pick.title = "Go to this note";
-      pick.onclick = () => {
+      pick.onclick = safe(() => {
         showMenu("");
         look(n.part ? find(n.part) || null : null, n.world);
         show(n, true);
-      };
+      });
       line.append(pick, iconButton("dbl-ghost", "Delete this note", TRASH, () => { drop(n); showMenu(ready().length ? "list" : ""); }));
       return line;
     }) : everyone().map((p, i) => {
       const line = el("div"), pick = el("button", "dbl-pick");
       pick.type = "button";
       pick.append(el("span", "", p.name || "This chat"), el("em", "", i === 0 && chat?.()?.id === p.id ? "This chat" : p.running ? "Working" : ""));
-      pick.onclick = () => {
+      pick.onclick = safe(() => {
         to = p;
         showMenu("");
         who.focus({ preventScroll: true });
-      };
+      });
       line.appendChild(pick);
       return line;
     });

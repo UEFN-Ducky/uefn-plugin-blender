@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import zlib
 from pathlib import Path
 
 import pytest
@@ -156,7 +157,7 @@ def test_a_folder_without_runs_is_an_answer(tmp_path: Path) -> None:
     assert lv.feed(tmp_path)["ok"] is False
 
 
-def _run(base: Path, stem: str, parts: dict[str, str], *, at: float, script: str = "", color: float = 0.5, done: bool = False) -> None:
+def _run(base: Path, stem: str, parts: dict[str, str], *, at: float, script: str = "", color: float = 0.5, done: bool = False, rev: int = 1) -> None:
     """A headless run as uefn_ducky_live.py writes it: parts are name -> shape, each at its own place."""
     (base / "runs").mkdir(parents=True, exist_ok=True)
     (base / "blobs").mkdir(exist_ok=True)
@@ -166,7 +167,7 @@ def _run(base: Path, stem: str, parts: dict[str, str], *, at: float, script: str
         (base / "blobs" / f"{name}.bin").write_bytes(struct.pack("<I", len(about)) + about + bytes(28))
     objects = [{"id": n, "mesh": f"mesh:{m}", "materials": ["Paint"], "matrix": [n], "wire": False} for n, m in parts.items()]
     path = base / "runs" / f"{stem}.json"
-    path.write_text(json.dumps({"rev": 1, "done": done, "objects": objects, "script": script, "materials": {"Paint": {"color": [color] * 3}}}))
+    path.write_text(json.dumps({"rev": rev, "done": done, "objects": objects, "script": script, "materials": {"Paint": {"color": [color] * 3}}}))
     os.utime(path, (at, at))
 
 
@@ -198,6 +199,62 @@ def test_agents_on_one_item_become_one_scene(tmp_path: Path) -> None:
     cube = {**head["objects"][0], "materials": ["Material"], "matrix": [float(n % 5 == 0) for n in range(16)]}
     path.write_text(json.dumps({**head, "objects": [cube], "materials": {"Material": {"color": [1, 1, 1]}}}))
     assert [(o["id"], o["by"]) for o in lv.together(crew)["objects"]] == [("Cube", "a#0")]
+
+
+def test_a_lean_view_gets_the_list_once_and_then_only_what_changed(tmp_path: Path) -> None:
+    # Dec 26 2026: with 80 agents every small reply held the whole list again, 904 MB until the scene was there.
+    lv._Seen.forget(now=True)
+    now = time.time()
+    stem = lambda ago: f"{int((now - ago) * 1000)}-1"  # noqa: E731
+    _run(tmp_path / "a", stem(50), {"tub": "t", "seat": "s1", "jig": "j"}, at=now - 5)
+    _run(tmp_path / "b", stem(40), {"wheel": "w"}, at=now - 4, color=0.9)
+    crew = [{"chat": "a", "name": "Body", "base": tmp_path / "a"}, {"chat": "b", "name": "Wheels", "base": tmp_path / "b"}]
+    first = lv.together(crew, lean=True)
+    assert first["lean"] and "from" not in first and first["meshes"] == first["images"] == {} and first["pending"] == 0
+    assert {o["id"] for o in first["objects"]} == {"tub", "seat", "jig", "wheel"} and set(first["materials"]) == {"Paint", "Paint@a#0"}
+    assert lv.together(crew, since=first["rev"], lean=True)["same"]
+    # One agent goes on: its seat has another shape, its jig is gone, its paint another color.
+    _run(tmp_path / "a", stem(50), {"tub": "t", "seat": "s2"}, at=now - 1, color=0.2, rev=2)
+    then = lv.together(crew, since=first["rev"], lean=True)
+    assert then["from"] == first["rev"] and "objects" not in then and then["gone"] == ["jig"]
+    names = {o["id"]: o for o in first["objects"]}
+    for name in then["gone"]:
+        del names[name]
+    names.update({o["id"]: o for o in then["set"]})
+    paints = {**first["materials"], **then["materials"]}
+    for name in then["unused"]:
+        del paints[name]
+    whole = lv.together(crew, lean=True)
+    assert {o["id"]: o for o in whole["objects"]} == names and whole["materials"] == paints, "both ways end at the same scene"
+    # A view from long ago, or of another app start, gets all of it.
+    assert "objects" in lv.together(crew, since="unknown", lean=True)
+    # Every app before this one asks the old way, with the shapes in the reply.
+    assert set(lv.together(crew)["meshes"]) == {"mesh:t", "mesh:s2", "mesh:w"}
+
+
+def test_shapes_come_many_in_one_reply_and_say_what_is_left_and_gone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lv._Seen.forget(now=True)
+    _run(tmp_path, f"{int(time.time() * 1000)}-1", {"tub": "t", "seat": "s", "wheel": "w"}, at=time.time())
+    crew = [{"chat": "", "name": "", "base": tmp_path}]
+    about = {"verts": 1, "tris": 1, "groups": [], "layers": [{"names": [["attr", "Dirt"]], "width": 3, "half": True}]}
+    body = b"p" * 12 + b"n" * 8 + b"i" * 12 + b"c" * 6
+    (tmp_path / "blobs" / lv._blob_name("mesh:s")).write_bytes(_file(about, body))
+    lv.together(crew, lean=True)
+    out = lv.shapes(crew, ["mesh:s", "mesh:t", "mesh:nobody", "../../x"])
+    raw = zlib.decompress(base64.b64decode(out["pack"]))
+    assert [r["key"] for r in out["rows"]] == ["mesh:s", "mesh:t"] and out["gone"] == ["mesh:nobody", "../../x"] and out["left"] == []
+    cut = lambda row, name: raw[row["at"][name][0]:sum(row["at"][name])]  # noqa: E731
+    seat, tub = out["rows"]
+    assert [cut(seat, n) for n in ("pos", "nor", "idx", "layer0")] == [b"p" * 12, b"n" * 8, b"i" * 12, b"c" * 6]
+    assert cut(tub, "pos") == bytes(12) and seat["layers"] == about["layers"]
+    assert all(start % 4 == 0 for r in out["rows"] for start, _n in r["at"].values()), "the browser reads them in place"
+    # A full reply leaves the rest for the next question; one too big for any is fetched in pieces.
+    monkeypatch.setattr(lv, "PACK", 40)
+    out = lv.shapes(crew, ["mesh:s", "mesh:t", "mesh:w"])
+    assert [r["key"] for r in out["rows"]] == ["mesh:s"] and out["left"] == ["mesh:t", "mesh:w"]
+    monkeypatch.setattr(lv, "PIECE", 10)
+    (row,) = lv.shapes(crew, ["mesh:s"])["rows"]
+    assert row["later"] and row["size"] == len(body) and "at" not in row
 
 
 def _lamp(name: str = "Key", power: float = 400.0, at: tuple = (1.0, 2.0, 3.0)) -> dict:
@@ -357,6 +414,19 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
         assert {o["id"] for o in seen["objects"]} == {"part chat-5", "part chat-6"}, chat
     leads = {a["id"]: a["lead"]["id"] for a in seen["agents"]}
     assert leads == {"chat-5#0": "boss", "chat-6#0": "chat-5#0"}
+    # In the Blender tab the team is one build, and so are two chats of one item.
+    rows = {frozenset(r["chats"]): r for r in api.rpcs["studio"]()["runs"]}
+    assert set(rows) == {frozenset({"chat-1"}), frozenset({"chat-5", "chat-6"})}
+    team = rows[frozenset({"chat-5", "chat-6"})]
+    assert (team["title"], team["agents"], team["live"], team["parts"], team["running"]) == ("Title boss", 2, 2, 2, True)
+    assert (rows[frozenset({"chat-1"})]["title"], rows[frozenset({"chat-1"})]["item"]) == ("Title chat-1", "Hypercar")
+    lean = api.rpcs["live_view"](source="headless", chat="chat-6", lean=True)
+    assert lean["lean"] and [r["key"] for r in api.rpcs["live_shapes"](keys=[lean["objects"][0]["mesh"]], chat="chat-6")["rows"]] == [lean["objects"][0]["mesh"]]
+
+    # A closed button comes back only when the person asked for it.
+    assert not any(e["show"] for e in pushed)
+    json.loads(api.tools["blender_live_view"](show=True))
+    assert pushed[-1]["show"] and pushed[-1]["conv_id"] == "chat-3"
 
 
 # Everything below runs in a Blender of its own (background, factory settings): never the

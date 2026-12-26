@@ -3,7 +3,7 @@
  * to be, from its first part to now. Its steps are read when it is first used. Agents think for minutes between two parts, so the line runs on steps with
  * short pauses, not on the clock; the label says when each step really was.
  */
-import { el, iconButton } from "./dom.js";
+import { el, iconButton, safe } from "./dom.js";
 
 const GAP_S = [0.12, 1.2]; // between two steps
 const LONGEST_S = 60; // of the whole time-lapse at 1x
@@ -56,30 +56,30 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
   pace.type = "button";
   pace.title = "Time-lapse speed";
   pace.setAttribute("aria-label", "Time-lapse speed 1x");
-  pace.onclick = () => {
+  pace.onclick = safe(() => {
     speed = SPEEDS[(SPEEDS.indexOf(speed) + 1) % SPEEDS.length];
     pace.textContent = `${speed}x`;
     pace.setAttribute("aria-label", `Time-lapse speed ${speed}x`);
-  };
+  });
   const end = iconButton("dbl-endtime", "Back to now", '<path d="M18 6L6 18M6 6l12 12"/>', close);
   end.hidden = true;
   panel.append(el("style", "", CSS), play, line, label, pace, end);
-  panel.addEventListener("keydown", (e) => {
+  panel.addEventListener("keydown", safe((e) => {
     if (e.key !== "Escape") return e.stopPropagation();
     if (!open) return; // Escape is the view's own
     e.stopPropagation();
     close();
-  });
+  }));
   bottom.prepend(panel);
   const total = () => (steps.length ? steps[steps.length - 1].t : 0);
 
-  line.oninput = async () => {
+  line.oninput = safe(async () => {
     pause();
     if (loading) return; // where it is let go counts once the steps are here
     if (!open && !(await fetchSteps())) return;
     at = (line.value / 1000) * total();
     put(true);
-  };
+  });
 
   function icon() {
     play.querySelector("svg").innerHTML = frame ? PAUSE : PLAY;
@@ -111,13 +111,14 @@ export function createTimeline(bottom, { load, show, live, onEmpty }) {
     else show([...parts.values()], quiet);
   }
 
-  function run(now) {
+  const run = safe((now) => {
+    frame = 0;
     at = Math.min(at + Math.min((now - last) / 1000, 0.1) * speed, total());
     last = now;
     put(false);
-    frame = at < total() ? requestAnimationFrame(run) : 0;
-    if (!frame) icon();
-  }
+    if (at < total()) frame = requestAnimationFrame(run);
+    else icon();
+  });
 
   async function start() {
     if (loading) return;

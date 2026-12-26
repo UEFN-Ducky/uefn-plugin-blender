@@ -6,6 +6,24 @@ export function bytes(b64) {
   return out;
 }
 
+/** The numbers in some bytes, without a copy when they start where numbers of that size may. */
+export function numbers(Type, raw) {
+  const size = Type.BYTES_PER_ELEMENT, own = raw.byteOffset % size ? raw.slice() : raw;
+  return new Type(own.buffer, own.byteOffset, own.byteLength / size);
+}
+
+export const report = (err) => console.error("[blender] 3D view", err);
+
+/** For everything the browser calls: the app switches the whole plugin off for an error nobody caught. */
+export const safe = (fn) => (...args) => {
+  try {
+    const out = fn(...args);
+    return typeof out?.catch === "function" ? out.catch(report) : out;
+  } catch (err) {
+    return report(err);
+  }
+};
+
 export function el(tag, cls, text) {
   const n = document.createElement(tag);
   if (cls) n.className = cls;
@@ -20,6 +38,6 @@ export function iconButton(cls, label, shapes, onclick) {
   b.title = label;
   b.setAttribute("aria-label", label);
   b.innerHTML = `<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${shapes}</svg>`;
-  b.onclick = onclick;
+  b.onclick = safe(onclick);
   return b;
 }

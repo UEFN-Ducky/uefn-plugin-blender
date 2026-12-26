@@ -7,13 +7,14 @@
  * All of it is HTML over the canvas, so a name is sharp at any distance.
  */
 import * as THREE from "three";
-import { el } from "./dom.js";
+import { el, safe } from "./dom.js";
 
 const DOING = [[/^web_/, "Searching the web"], [/^skill_/, "Reading the skills"], [/^project_memory/, "Reading the notes"], [/_git$/, "Checking git"], [/./, "Reading files"]];
 const ENDED = { done: "Done", partial: "Answered with what it had", stopped: "Stopped", failed: "Failed" };
 const chatOf = (id) => id.split("#")[0]; // several runs of one chat are "chat#0", "chat#1"
 const count = (n, word) => `${n} ${word}${n === 1 ? "" : "s"}`;
 const TOOLBAR = 50; // markers stay above the toolbar
+const BIG = 8; // agents; in a bigger team only those at work have a cursor, and the list folds the others
 const ARROW = "M2 2l6.5 17 2.6-7 7-2.6z";
 const CSS = `
 .dbl-crew{position:absolute;inset:0;overflow:hidden;pointer-events:none;font:12px/1.4 var(--font-ui,inherit);color:var(--fg)}
@@ -37,6 +38,8 @@ const CSS = `
 .dbl-agent b{font-weight:600}
 .dbl-agent small{font-size:11px;color:var(--fg-dim)}
 .dbl-agent.is-idle b{color:var(--fg-dim)}
+.dbl-crew .dbl-rest{width:100%;padding:5px 6px;border:0;border-radius:6px;background:none;text-align:left;color:var(--fg-dim)}
+.dbl-crew .dbl-rest:hover{background:var(--bg-hover,var(--border))}
 .dbl-crew .dbl-go{flex:none;padding:3px 10px;border:1px solid var(--border);border-radius:999px;background:none}
 .dbl-crew .dbl-go:hover{background:var(--bg-hover,var(--border))}`;
 
@@ -50,27 +53,32 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
   let palette = [new THREE.Color(0xffffff)];
   let told = "";
   let listed = "";
-  let folded = false;
+  let folded = false, whole = false; // whole: the list also shows who is done
   const layer = el("div", "dbl-crew");
   layer.appendChild(el("style", "", CSS));
   const panel = el("div", "dbl-agents");
   panel.hidden = true;
   const head = el("button", "dbl-agents__head");
   head.type = "button";
-  head.onclick = () => {
+  head.onclick = safe(() => {
     folded = !folded;
     list.hidden = folded;
     head.setAttribute("aria-expanded", String(!folded));
-  };
+  });
   head.setAttribute("aria-expanded", "true");
   const title = el("span"), fold = el("span", "", "▾");
   fold.setAttribute("aria-hidden", "true");
   head.append(title, fold);
   const list = el("div", "dbl-agents__list");
-  list.onclick = (e) => {
+  list.onclick = safe((e) => {
+    if (e.target.closest(".dbl-rest")) {
+      whole = !whole;
+      drawList();
+      return list.querySelector(".dbl-rest")?.focus({ preventScroll: true });
+    }
     const go = e.target.closest("[data-agent]");
     if (go) onGo?.(go.dataset.agent);
-  };
+  });
   panel.append(head, list);
   host.appendChild(layer);
 
@@ -100,7 +108,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
     mark.type = "button";
     mark.hidden = true;
     mark.innerHTML = '<svg width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M1 1l10 5-10 5 3-5z" fill="currentColor"/></svg><span></span>';
-    mark.onclick = () => onGo?.(id);
+    mark.onclick = safe(() => onGo?.(id));
     layer.append(cursor, mark, panel); // the list stays on top
     const a = {
       id, cursor, tag, mark, arrow: cursor.querySelector("path"), index: before ? before.index : born++, name: "", lead: "", running: false, active: false, helper: null, x: 0, y: 0,
@@ -207,14 +215,21 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
             : has ? has[0].toUpperCase() + has.slice(1) : "Waiting";
       return { id: a.id, name: a.name, css: a.css, depth: Math.min(depth, 3), text, running: a.running || a.active, helper: Boolean(a.helper), go: Boolean(a.node) };
     });
-    const key = JSON.stringify(rows);
+    const key = JSON.stringify([rows, whole]);
     if (key === listed) return;
     listed = key;
     panel.hidden = !rows.length;
     const working = rows.filter((r) => r.running && !r.helper).length, helping = rows.filter((r) => r.running && r.helper).length;
     title.textContent = ["Agents", working ? `${working} working` : rows.filter((r) => !r.helper).length, helping && count(helping, "helper")].filter(Boolean).join(" · ");
     const focused = list.contains(document.activeElement) ? document.activeElement.dataset.agent : "";
-    list.replaceChildren(...rows.map((r) => {
+    // Of a big team: who works, with those it works for, then one line for everybody else.
+    const big = rows.length > BIG, keep = new Set();
+    for (const r of rows) {
+      if (big && !r.running) continue;
+      for (let a = agents.get(r.id), n = 0; a && n < 8; a = agents.get(a.lead), n++) keep.add(a.id);
+    }
+    const done = rows.filter((r) => !keep.has(r.id));
+    const line = (r) => {
       const row = el("div", `dbl-agent${r.running ? "" : " is-idle"}`);
       row.style.paddingLeft = `${6 + r.depth * 16}px`;
       const dot = el("i"), text = el("div"), go = el("button", "dbl-go", "Go");
@@ -230,7 +245,14 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
       go.setAttribute("aria-label", go.title);
       row.append(dot, text, go);
       return row;
-    }));
+    };
+    list.replaceChildren(...rows.filter((r) => keep.has(r.id)).map(line));
+    if (done.length) {
+      const rest = el("button", "dbl-rest", `${whole ? "▾" : "▸"} ${done.length} not working now`);
+      rest.type = "button";
+      rest.setAttribute("aria-expanded", String(whole));
+      list.append(rest, ...(whole ? done.map(line) : []));
+    }
     if (focused) [...list.querySelectorAll("[data-agent]")].find((b) => b.dataset.agent === focused)?.focus({ preventScroll: true });
   }
 
@@ -260,12 +282,13 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
     a.mark.hidden = !out;
     if (!out) return point(a, (flat.x * 0.5 + 0.5) * w, (0.5 - flat.y * 0.5) * h);
     const text = `${a.name} · ${a.part}`;
-    if (a.mark.lastChild.textContent !== text) {
-      a.mark.lastChild.textContent = text;
+    if (a.said !== text) {
+      a.said = a.mark.lastChild.textContent = text;
       a.mark.title = `Go to ${text}`;
+      a.wide = 0;
     }
-    const x = eye.x || 1e-6, y = -eye.y;
-    const wide = a.mark.offsetWidth, tall = a.mark.offsetHeight;
+    if (!a.wide) [a.wide, a.tall] = [a.mark.offsetWidth, a.mark.offsetHeight]; // asked once: the browser lays out the page for it
+    const x = eye.x || 1e-6, y = -eye.y, { wide, tall } = a;
     const room = Math.min((w / 2 - wide / 2 - 8) / Math.abs(x), (h / 2 - tall / 2 - 8 - (y > 0 ? TOOLBAR : 0)) / Math.max(Math.abs(y), 1e-6));
     a.mark.firstChild.style.transform = `rotate(${Math.atan2(y, x).toFixed(3)}rad)`;
     a.mark.style.transform = `translate(${(w / 2 + x * room - wide / 2).toFixed(1)}px,${(h / 2 + y * room - tall / 2).toFixed(1)}px)`;
@@ -318,6 +341,12 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
         continue;
       }
       if (a.running && node) work.push({ id: a.id, name: a.name, part: node.userData.id });
+      if (agents.size > BIG && !busy && !a.active) { // done: no name tag, and nothing to move with every picture
+        if (!a.cursor.hidden) a.cursor.hidden = true;
+        if (!a.mark.hidden) a.mark.hidden = true;
+        a.at = a.on = null;
+        continue;
+      }
       if (node && (node !== a.on || (busy && !still && now > a.next))) {
         pickSpot(a, node, edge);
         a.on = node;
@@ -351,6 +380,7 @@ export function createCrew(host, camera, effects, { onWork, onGo, made, home } =
     },
     worked(id, node) { const a = agents.get(id); if (a) a.node = node; },
     where: (id) => agents.get(id)?.node,
+    works: (id) => Boolean(agents.get(id)?.running),
     forget(node) { for (const a of agents.values()) if (a.node === node) a.node = null; },
     color: (id) => agents.get(id)?.color,
     name: (id) => agents.get(id)?.name || "",

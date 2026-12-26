@@ -14,6 +14,8 @@ from . import live_view, studio
 
 MAX_CHATS = 200
 _LOCK = threading.Lock()
+_FEEDS: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_FEEDS_S = 3.0  # an open view asks many times a second while it loads; who is on the build changes seldom
 
 
 def _read(folder: str) -> dict[str, str]:
@@ -41,6 +43,7 @@ def set_item(folder: str, chat: str, item: str) -> str:
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(rows), encoding="utf-8")
         tmp.replace(path)
+    _FEEDS.clear()
     return item
 
 
@@ -108,9 +111,36 @@ def feeds(folder: str, chat: str) -> list[dict[str, Any]]:
     """Where the headless runs of ``chat`` and its mates are, as ``live_view.together`` takes them."""
     if not chat:
         return [{"chat": "", "name": "", "base": live_view.feed_dir()}]
+    at, known = _FEEDS.get((folder, chat), (0.0, []))
+    if known and time.monotonic() - at < _FEEDS_S:
+        return known
     boxes = live_view.sandboxes(live_view.sandbox_roots(), None, studio.DAY_S)
-    return [{"chat": c, "name": studio.chat_title(c), "base": live_view.feed_dir(boxes[c]), "lead": lead_of(c)}
-            for c in mates(folder, chat, boxes) if c in boxes]
+    out = [{"chat": c, "name": studio.chat_title(c), "base": live_view.feed_dir(boxes[c]), "lead": lead_of(c)}
+           for c in mates(folder, chat, boxes) if c in boxes]
+    _FEEDS[(folder, chat)] = (time.monotonic(), out)
+    return out
+
+
+def builds(folder: str, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The rows of the Blender tab: agents who share a scene are one build, never a row each (Dec 26
+    2026: a team of 80 was 80 rows that all opened the same scene). ``runs``: ``studio.runs()``, newest
+    first. ``chats`` are all of its agents, ``live`` how many of them build now; ``chat``, ``pid`` and
+    ``script`` are of the one that builds, else of the last one."""
+    left = {r["chat"]: r for r in runs}
+    out = []
+    while left:
+        first = next(iter(left))
+        mine = [left.pop(c) for c in mates(folder, first, list(left)) if c in left]
+        live = [r for r in mine if r["running"]]
+        row = {**(live or mine)[0], "item": item_of(folder, first), "chats": [r["chat"] for r in mine], "agents": len(mine), "live": len(live),
+               "at": max(r["at"] for r in mine), "parts": sum(r["parts"] for r in mine)}
+        if len(mine) > 1:
+            lead = lead_of(first)
+            while lead and lead["lead"]:
+                lead = lead["lead"]
+            row["title"] = (lead or {}).get("name") or studio.chat_title(_groups(first)[-1] if _groups(first) else first) or row["title"]
+        out.append(row)
+    return out
 
 
 def newest(folder: str, chat: str) -> float:

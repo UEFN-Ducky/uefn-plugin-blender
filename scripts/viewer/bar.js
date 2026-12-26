@@ -2,7 +2,7 @@
  * The toolbar at the bottom of the view, made like the one under the app's workflow canvas:
  * Select, Hand and Comment, then fit, speed, replay and help.
  */
-import { el, iconButton } from "./dom.js";
+import { el, iconButton, safe } from "./dom.js";
 
 const CSS = `
 .dbl-bottom{position:absolute;left:8px;right:8px;bottom:6px;display:flex;flex-direction:column;align-items:center;gap:6px;pointer-events:none;font:13px/1.4 var(--font-ui,inherit);color:var(--fg)}
@@ -55,7 +55,7 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
   speed.type = "button";
   speed.title = "Flying speed: hold the right mouse button and turn the wheel. Click for 1x";
   speed.setAttribute("aria-label", "Flying speed 1x");
-  speed.onclick = () => onSpeed(1);
+  speed.onclick = safe(() => onSpeed(1));
   const helper = iconButton("dbl-helper", "Controls", '<circle cx="12" cy="12" r="9.500"/><path d="M9.400 9.200a2.700 2.700 0 015.200 1c0 1.800-2.600 2.400-2.600 4M12 17.400h.01"/>', () => showHelp(help.hidden));
   const lights = el("div", "dbl-float dbl-lights");
   lights.setAttribute("role", "menu");
@@ -65,12 +65,12 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
     b.type = "button";
     b.setAttribute("role", "menuitemradio");
     b.setAttribute("aria-checked", String(name.toLowerCase() === light));
-    b.onclick = () => {
+    b.onclick = safe(() => {
       setLight(name.toLowerCase());
       onLight(name.toLowerCase());
       showLights(false);
       lamp.focus({ preventScroll: true });
-    };
+    });
     return b;
   }));
   const lamp = iconButton("dbl-lamp", "Light: the scene's own, or one of Blender's Material Preview", '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));

@@ -115,6 +115,23 @@ def test_a_running_build_opens_by_itself_with_its_parts(tab) -> None:
     assert _calls(page, "live_view")[-1]["chat"] == "c2" and f.locator("#stage canvas").count() == 1
 
 
+def test_a_team_is_one_build_and_its_scene_never_starts_over(tab) -> None:
+    # Dec 26 2026: 80 agents were 80 rows, and every press loaded the scene they share from zero.
+    team = run_row(chats=["c1", "c2", "c3"], agents=3, live=2, item="City")
+    page, f = tab(studio_state(runs=[team, run_row("c9", running=False)]), cube_snapshot(objects=3))
+    f.locator("#parts [data-key='Cube2']").wait_for()
+    rows = f.locator("#builds [data-key]")
+    assert rows.count() == 3 and rows.nth(0).locator(".row__text span").inner_text() == "City · 3 agents · 2 building · 2 parts"
+    assert f.locator("#stop").is_hidden(), "nobody could tell which of them it ends"
+    f.locator("#stage canvas").evaluate("n => { n.dataset.mine = 'yes'; }")
+    rows.nth(0).click()
+    # Another of them builds last now: still the same row and the same view.
+    page.evaluate("s => { window.state = s; }", studio_state(runs=[{**team, "chat": "c2", "title": "Car c1"}]))
+    page.wait_for_timeout(3500)
+    assert rows.count() == 2 and rows.nth(0).get_attribute("aria-current") == "page"
+    assert f.locator("#stage canvas").get_attribute("data-mine") == "yes"
+
+
 def test_files_open_or_show_and_names_are_escaped(tab) -> None:
     page, f = tab(studio_state())
     assert f.locator("#files b").all_inner_texts() == ["car <1>.blend", "car.fbx"]

@@ -89,8 +89,9 @@ def _named_in(code: str, names: list[str] | None) -> list[str]:
 
 
 def _announce(phase: str, summary: str = "", *, chat: str | None = None, source: str = "open",
-              parts: list[str] | None = None, live: bool = True) -> None:
+              parts: list[str] | None = None, live: bool = True, show: bool = False) -> None:
     """Tell the app window which chat is using Blender (ui/boot.js shows the live view button).
+    ``show``: the person asked for the button again after closing it.
     ``start`` / ``done`` / ``error`` surround a call that changes the scene; ``look`` only reads.
     ``source``: the ``open`` Blender, or a ``headless`` run (``live``: it still goes on).
     ``parts``: the objects the call works on."""
@@ -115,6 +116,7 @@ def _announce(phase: str, summary: str = "", *, chat: str | None = None, source:
             "watchers": crew.watchers(_folder, chat)[1:] if _folder else [],
             "parts": parts or [],
             "live": live,
+            "show": show,
             "phase": phase,
             "source": source,
             "summary": summary,
@@ -409,12 +411,12 @@ def register(api) -> None:
 
         connect(_connection, label="Blender MCP")
 
-    def _live_view(known: list[str] | None = None, since: str = "", source: str = "open", chat: str = "") -> dict[str, Any]:
+    def _live_view(known: list[str] | None = None, since: str = "", source: str = "open", chat: str = "", lean: bool = False) -> dict[str, Any]:
         if source == "headless":
             feeds = crew.feeds(_folder, chat)
             if not feeds:
                 return {"ok": False, "error": "This chat's sandbox is gone"}
-            out = live_view.together(feeds, known, since)
+            out = live_view.together(feeds, known, since, lean)
             return {**out, "name": crew.item_of(_folder, chat) or (studio.chat_title(chat) if chat else "")}
         host, port = _host_port()
         return live_view.snapshot(
@@ -423,6 +425,8 @@ def register(api) -> None:
         )
 
     api.register_panel_rpc("live_view", _live_view)
+    api.register_panel_rpc("live_shapes", lambda keys=None, chat="": live_view.shapes(crew.feeds(_folder, chat), keys or []))
+
     def _live_piece(key: str, at: int = 0, source: str = "open", chat: str = "") -> dict[str, Any]:
         folders = [f["base"] / "blobs" for f in crew.feeds(_folder, chat)] if source == "headless" else [
             Path(_folder) / "big", Path(_folder) / live_view.OPEN_HISTORY / "blobs"]
@@ -470,15 +474,15 @@ def register(api) -> None:
 
     api.register_panel_rpc("live_source", _live_source)
 
-    def _show(chat: str) -> None:
-        """Puts the button above the chat, on what it built last."""
+    def _show(chat: str, again: bool = False) -> None:
+        """Puts the button above the chat, on what it built last. ``again``: also when the person closed it."""
         headless, at = _built_last(chat)
-        _announce("look", chat=chat, source="headless" if headless else "open", live=time.time() - at < live_view.QUIET_S)
+        _announce("look", chat=chat, source="headless" if headless else "open", live=time.time() - at < live_view.QUIET_S, show=again)
 
     def _studio() -> dict[str, Any]:
         online, detail = _socket_live()
         return {"ok": True, "online": online, "detail": detail, "agents": _open_agents(),
-                "runs": [{**r, "item": crew.item_of(_folder, r["chat"])} for r in studio.runs()], "files": studio.files()}
+                "runs": crew.builds(_folder, studio.runs()), "files": studio.files()}
 
     def _studio_save() -> dict[str, Any]:
         path, code = studio.save_code()
@@ -547,12 +551,13 @@ def register(api) -> None:
         return _dumps(payload)
 
     @api.tool(name="blender_live_view", intent=r"\b(blender|watch|live view|headless)\b")
-    def blender_live_view(item: str = "") -> str:
+    def blender_live_view(item: str = "", show: bool = False) -> str:
         """Show the person your Blender work live: puts the Watch in 3D button above this chat. Call it first in
         every Blender job, with item = the name of what you build ("Hypercar"). Several agents on one model pass the
         same item: the person sees all their parts in one 3D view, with a named cursor per agent. Work headless (blender -b),
         never in an open Blender unless the person asked for it. Returns the exact command, which the person can only
-        watch with it, and headless_seen: whether such a run of this chat is really being shown."""
+        watch with it, and headless_seen: whether such a run of this chat is really being shown.
+        show=true brings the button back after the person closed it. Only when they ask for it, or write /blender watch."""
         chat = _calling_chat()
         item = crew.set_item(_folder, chat, item)
         mates = crew.mates(_folder, chat, live_view.sandboxes(live_view.sandbox_roots()))[1:]
@@ -561,10 +566,11 @@ def register(api) -> None:
         local = live_view.sandboxes(live_view.sandbox_roots()).get(chat)
         run = live_view.newest_run(live_view.feed_dir(local)) if local or not chat else None
         seen = bool(run and time.time() - run[1] < live_view.QUIET_S)
-        _show(chat)
+        _show(chat, bool(show))
         return _dumps({
             "ok": True,
-            "button": "Watch in 3D now floats above this chat. The person closed it? /blender watch brings it back: never reopen it yourself.",
+            "button": "Watch in 3D floats above this chat now." if show else
+                      "Watch in 3D floats above this chat, unless the person closed it. Only when they ask for it: show=true brings it back.",
             "default": _DEFAULT_HINT,
             "blender_exe": installed_blender_exe(),
             "headless": _HEADLESS_HINT,

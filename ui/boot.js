@@ -274,7 +274,9 @@
     var last = chats[openFor], running = Boolean((last && last.running) || active);
     panel.classList.toggle("is-running", running);
     title.textContent = title.title = (last && (last.item || last.name)) || "Blender";
+    var share = view ? view.loaded() : 1;
     status.textContent = status.title = offline ? "Blender isn't open"
+      : share > 0 && share < 1 ? "Loading the scene, " + Math.floor(share * 100) + "%"
       : running ? workText()
         : (last && last.summary) || "Up to date";
     if (problem !== undefined) {
@@ -323,8 +325,7 @@
     parked = { spot: view.spot() };
     session += 1;
     clearTimeout(teamTimer);
-    view.dispose();
-    view = null;
+    dropView();
   }
 
   function mount(id, quiet) {
@@ -346,6 +347,7 @@
           var headless = Boolean(chats[id] && chats[id].source === "headless");
           return rpc("live_piece", { key: key, at: at, source: headless ? "headless" : "open", chat: headless ? id : "" });
         },
+        getShapes: function (keys) { return rpc("live_shapes", { keys: keys, chat: id }); },
         getHistory: function () {
           var headless = Boolean(chats[id] && chats[id].source === "headless");
           return rpc("live_history", { source: headless ? "headless" : "open", chat: headless ? id : "" });
@@ -354,6 +356,7 @@
         chat: function () { return { id: id, name: (chats[id] && chats[id].name) || "" }; },
         onWork: function (list) { working = list; paint(); },
         onSend: function (out) { return sendNotes(out, (chats[id] && chats[id].item) || ""); },
+        onError: broke,
       });
       recolor();
       view.goBack(back);
@@ -363,6 +366,20 @@
     }).catch(function (err) {
       if (mine === session) paint(err.message || "This PC can't show 3D here");
     });
+  }
+
+  function dropView() {
+    try { if (view) view.dispose(); } catch (e) { console.warn("[blender] live view", e); }
+    view = null;
+  }
+
+  /** An error of the 3D view stays in its panel, and the button stays above the chat. */
+  function broke() {
+    session += 1;
+    clearTimeout(pollTimer);
+    clearTimeout(teamTimer);
+    dropView();
+    paint("The 3D view stopped. Close it and press Watch in 3D again.");
   }
 
   function recolor() {
@@ -398,13 +415,26 @@
   }
 
   // ------------------------------------------------------------- /blender watch
+  /** What the chat box says. It is an editable element, and "/blender" picked from its menu a chip in it. */
+  function written(box) {
+    if ("value" in box) return box.value; // an app from before Sep 27 2026 has a text field
+    var copy = box.cloneNode(true);
+    copy.querySelectorAll("[data-md]").forEach(function (chip) { chip.replaceWith(chip.dataset.md); });
+    return copy.textContent;
+  }
+
+  function empty(box) {
+    if ("value" in box) Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "");
+    else box.replaceChildren();
+    box.dispatchEvent(new Event("input", { bubbles: true })); // React takes it over
+  }
+
   /** Plugins can't add commands to the chat box, so this one is taken out before it is sent. */
   function command(box) {
-    var m = box && /^\s*\/blender\s+(watch|close)\s*$/i.exec(box.value);
+    var m = box && /^\s*(?:\/blender|\[\/?blender\]\(skill:blender\))\s+(watch|close)\s*$/i.exec(written(box));
     var id = m && chatOf(box.closest(".chat-pane-root"));
     if (!id) return false;
-    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set.call(box, "");
-    box.dispatchEvent(new Event("input", { bubbles: true }));
+    empty(box);
     if (m[1].toLowerCase() === "watch") watch(id);
     else closeButton(id);
     return true;
@@ -437,8 +467,7 @@
     session += 1;
     clearTimeout(pollTimer);
     clearTimeout(teamTimer);
-    if (view) view.dispose();
-    view = null;
+    dropView();
     working = [];
     active = 0;
     here = false;
@@ -475,9 +504,7 @@
     polling = true;
     var asked = dirty ? "" : since;
     dirty = false;
-    rpc("live_view", {
-      known: view.known(), since: asked, source: headless ? "headless" : "open", chat: headless ? chat : "",
-    }).then(function (out) {
+    rpc("live_view", headless ? { since: asked, source: "headless", chat: chat, lean: true } : { known: view.known(), since: asked, source: "open", chat: "" }).then(function (out) {
       polling = false;
       if (mine !== session || !view) return poll(0);
       if (!out || !out.ok) {
@@ -628,6 +655,7 @@
     var id = event.conv_id || "";
     var row = rowOf(id);
     row.lead = event.lead || row.lead;
+    if (event.show && !event.replayed) row.closed = row.dismissed = false; // the person asked its agent for the button
     // Its lead and its teammates get the button too: they watch the same build.
     (event.watchers || []).forEach(function (other) {
       if (chats[other]) return;

@@ -4,7 +4,6 @@
  * Blender's gray background with its grid and its red and green axis lines.
  */
 import * as THREE from "three";
-import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { bytes } from "./dom.js";
 import { OVER, overUniforms } from "./effects.js";
 import { createLamps, lampUniforms } from "./lamps.js";
@@ -64,6 +63,15 @@ void main() {
   gl_FragColor = vec4(back * (1.0 - min(s.a, 1.0)) + shown(s.rgb), 1.0);
 }`;
 
+/** How wide every light of a view is. Shaders are made for one size of the surroundings and one number of
+ *  lamps: a light that differs in either makes all of them again. */
+function around(renderer) {
+  const gl = renderer.getContext(), info = gl.getExtension("WEBGL_debug_renderer_info");
+  const card = String(info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : "");
+  return /SwiftShader|llvmpipe|Basic Render/i.test(card) ? 256 : 2048; // with no graphics card the big one takes 10 s
+}
+
+const PREPARE_MS = 5000;
 const PASSES = 24; // pictures averaged into one while the view rests: smooth edges and patterns
 const PASSES_RAYS = 64; // the rays need more of them
 
@@ -88,19 +96,18 @@ function sunLamp({ from, color }) {
 /** ``casters()``: the parts of the model, for the lamps' shadows. */
 export function createLook(renderer, scene, casters) {
   const pmrem = new THREE.PMREMGenerator(renderer);
-  const room = new RoomEnvironment();
-  let light = pmrem.fromScene(room, 0.04);
-  scene.environment = light.texture;
-  room.dispose();
+  pmrem.compileEquirectangularShader();
+  const early = [...(renderer.info.programs || [])]; // what the first light needs
+  let light = null;
   const sun = new THREE.DirectionalLight(0xffffff, 1);
   const from = new THREE.Vector3(0, 1, 0);
-  const lamps = createLamps(renderer, scene);
-  const world = createWorld(renderer, pmrem);
+  const lamps = createLamps(renderer, scene), wide = around(renderer);
+  const world = createWorld(renderer, pmrem, wide);
   scene.add(world.back);
   let preview = null; // Blender's preview light: {texture, soft, sun}
   let own = null; // the scene's own world and lamps, the same way
   let staged = false; // the scene is shown in its own light
-  sun.visible = false;
+  sun.intensity = 0; // out, but there: see ``around``
   sun.castShadow = true;
   sun.shadow.mapSize.set(4096, 4096);
   sun.shadow.radius = 1;
@@ -142,7 +149,7 @@ export function createLook(renderer, scene, casters) {
     c.near = ball.radius * 0.5;
     c.far = ball.radius * 3.5;
     c.updateProjectionMatrix();
-    renderer.shadowMap.needsUpdate = true;
+    renderer.shadowMap.needsUpdate = sun.intensity > 0;
   }
 
   /** The finished picture on the screen, with the shimmer over it. */
@@ -164,14 +171,14 @@ export function createLook(renderer, scene, casters) {
   /** Puts the light that was picked on the scene. */
   function shine() {
     const now = staged && own ? own : preview;
-    scene.environment = now?.texture || light.texture;
+    scene.environment = now?.texture || light?.texture || null;
     hasSoftLight.value = now ? 1 : 0;
     now?.soft.forEach((c, i) => softLight.value[i].fromArray(c));
     world.back.visible = now === own && Boolean(own);
     lamps.set(world.back.visible ? own.lamps : []);
     rays.use(world.back.visible ? own.rays : null);
-    sun.visible = now === preview && Boolean(now?.sun);
-    if (sun.visible) {
+    sun.intensity = now === preview && now?.sun ? 1 : 0;
+    if (sun.intensity) {
       const [x, y, z] = now.sun.from;
       from.set(x, z, -y);
       sun.color.setRGB(...now.sun.color);
@@ -181,6 +188,25 @@ export function createLook(renderer, scene, casters) {
 
   return {
     target,
+    /** There is light to see by. Shaders made before would all be made again for it. */
+    ready: () => Boolean(scene.environment),
+    /** Waits, without holding up the page, until a light can be put on. */
+    async prepared() {
+      const end = performance.now() + PREPARE_MS;
+      while (performance.now() < end && !early.every((p) => p.isReady())) await new Promise((done) => setTimeout(done, 15));
+    },
+    /** A plain bright room: until Blender made its own light, or when it can't. */
+    plain() {
+      const rows = 8, data = new Float32Array(wide * rows * 4);
+      for (let i = 0; i < data.length; i++) data[i] = i % 4 === 3 ? 1 : 0.12 + 0.1 * Math.floor(i / 4 / wide);
+      const map = new THREE.DataTexture(data, wide, rows, THREE.RGBAFormat, THREE.FloatType);
+      map.mapping = THREE.EquirectangularReflectionMapping;
+      map.needsUpdate = true;
+      light?.dispose();
+      light = pmrem.fromEquirectangular(map);
+      map.dispose();
+      shine();
+    },
     /** The scene's own world and lamps (backend/live_view.py ``lighting``); null: Blender's preview light. */
     stage(set, picture) {
       staged = Boolean(set);
@@ -233,13 +259,15 @@ export function createLook(renderer, scene, casters) {
     },
     /** The model's box, for the grid's cells and the sun's shadow. */
     fit(box) {
-      box.getBoundingSphere(ball);
+      const next = box.getBoundingSphere(new THREE.Sphere());
+      if (next.equals(ball)) return;
+      ball.copy(next);
       uniforms.cell.value = 10 ** Math.round(Math.log10(ball.radius / 30));
       aim();
       lamps.fit(ball);
     },
     shadows() {
-      renderer.shadowMap.needsUpdate = sun.visible;
+      renderer.shadowMap.needsUpdate = sun.intensity > 0;
       lamps.stale();
     },
     /** Blender's preview light and screen colors, as the plugin's ``live_look`` gives them. */
@@ -251,7 +279,7 @@ export function createLook(renderer, scene, casters) {
         map.wrapS = THREE.RepeatWrapping;
         map.needsUpdate = true;
         // Twice the size keeps mirror reflections as sharp as the picture itself.
-        const large = new THREE.WebGLRenderTarget(l.w * 2, l.h * 2, { type: THREE.HalfFloatType, depthBuffer: false });
+        const large = new THREE.WebGLRenderTarget(wide, wide / 2, { type: THREE.HalfFloatType, depthBuffer: false });
         large.texture.mapping = THREE.EquirectangularReflectionMapping;
         copy.uniforms.tScene.value = map;
         quad.material = copy;
@@ -261,7 +289,7 @@ export function createLook(renderer, scene, casters) {
         const next = pmrem.fromEquirectangular(large.texture);
         large.dispose();
         map.dispose();
-        light.dispose();
+        light?.dispose();
         light = next;
         preview = { texture: next.texture, soft: l.soft, sun: l.sun };
         shine();
@@ -281,7 +309,7 @@ export function createLook(renderer, scene, casters) {
       }
     },
     dispose() {
-      light.dispose();
+      light?.dispose();
       lamps.dispose();
       world.dispose();
       rays.dispose();

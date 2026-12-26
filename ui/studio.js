@@ -59,7 +59,9 @@
   }
 
   function hidden() { return document.documentElement.hasAttribute("data-dk-hidden"); }
-  function run() { return state.runs.find(function (r) { return "run:" + r.chat === pick; }); }
+  /** The build a pick means. A team is one build: whichever of its agents the pick names, it is this row. */
+  function rowOf(key) { return state.runs.find(function (r) { return (r.chats || [r.chat]).some(function (c) { return "run:" + c === key; }); }); }
+  function run() { return rowOf(pick); }
 
   /** Repaints a list only when it changed, so hover, focus and scroll survive the next look. */
   function draw(id, html) {
@@ -86,7 +88,8 @@
 
   // -------------------------------------------------------------------- lists
   function build(key, dot, title, text) {
-    return '<div class="row"><button class="dk-nav-item" data-key="' + esc(key) + '"' + (key === pick ? ' aria-current="page"' : "") +
+    var on = key === pick || (rowOf(key) && rowOf(key) === run());
+    return '<div class="row"><button class="dk-nav-item" data-key="' + esc(key) + '"' + (on ? ' aria-current="page"' : "") +
       '><span class="dot ' + dot + '"></span><span class="row__text"><b>' + esc(title) + "</b><span>" + esc(text) + "</span></span></button></div>";
   }
 
@@ -98,8 +101,10 @@
 
   function paint() {
     draw("builds", state.runs.map(function (r) {
+      var team = r.agents > 1;
       return build("run:" + r.chat, r.running ? "is-live" : "", r.title,
-        (r.item ? r.item + " · " : "") + (r.running ? "Building" : "Finished " + ago(r.at)) + " · " + r.parts + (r.parts === 1 ? " part" : " parts") + (r.script ? " · " + r.script : ""));
+        (r.item ? r.item + " · " : "") + (team ? r.agents + " agents · " : "") + (r.running ? (team ? r.live + " building" : "Building") : "Finished " + ago(r.at)) +
+        " · " + r.parts + (r.parts === 1 ? " part" : " parts") + (r.script && !team ? " · " + r.script : ""));
     }).join("") + build(OPEN, state.online ? "is-on" : "", "Open Blender", state.online ? "Connected" : "Not running"));
 
     draw("files", !state.files ? '<div class="dk-loading">Looking for files</div>' : state.files.map(function (f) {
@@ -113,17 +118,21 @@
     var r = run(), open = pick === OPEN;
     $("title").textContent = open ? "Open Blender" : r ? r.item || r.title : "Blender";
     $("dot").className = "dot " + (r && r.running ? "is-live" : open && state.online ? "is-on" : "");
-    $("status").textContent = working.length ? workText() : r ? (r.running ? "Building" : "Finished " + ago(r.at)) + (r.script ? " · " + r.script : "")
+    var share = view ? view.loaded() : 1;
+    $("status").textContent = share > 0 && share < 1 ? "Loading the scene, " + Math.floor(share * 100) + "%" : working.length ? workText()
+      : r ? (r.running ? "Building" : "Finished " + ago(r.at)) + (r.script && !(r.agents > 1) ? " · " + r.script : "")
       : open ? (state.online ? "Connected" : "Not running") : "";
     $("start").hidden = !open || state.online;
     $("save").hidden = !open || !state.online;
-    $("stop").hidden = !(r && r.running);
+    $("stop").hidden = !(r && r.running && (r.live || 1) === 1); // of several, nobody could tell which one it ends
   }
+
+  var byName = new Intl.Collator(undefined, { numeric: true }).compare; // ``localeCompare`` makes one for every pair: a second for 3000 parts
 
   function parts() {
     var list = view ? view.parts() : [];
     $("parts-title").textContent = list.length ? "Parts · " + list.length : "Parts";
-    list.sort(function (a, b) { return a.id.localeCompare(b.id, undefined, { numeric: true }); });
+    list.sort(function (a, b) { return byName(a.id, b.id); });
     draw("parts", list.slice(0, 400).map(function (p) {
       return '<button class="dk-nav-item" data-key="' + esc(p.id) + '" title="' + esc("Show " + p.id) + '"><span>' + esc(p.id) + "</span><span>" +
         (p.tris < 1000 ? p.tris : (p.tris / 1000).toFixed(p.tris < 10000 ? 1 : 0) + "k") + "</span></button>";
@@ -132,7 +141,8 @@
 
   function choose(key, byPerson) {
     chosen = chosen || byPerson;
-    if (key === pick) return;
+    var same = key === pick || (rowOf(key) && rowOf(key) === run());
+    if (same && (view || !byPerson)) return; // a view that stopped starts again with a press
     pick = key;
     parked = null;
     since = "";
@@ -206,11 +216,18 @@
         getPiece: function (key, at) {
           return rpc("live_piece", { key: key, at: at, source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) });
         },
+        getShapes: function (keys) { return rpc("live_shapes", { keys: keys, chat: from.slice(4) }); },
+        onParts: function () { if (view) parts(); paint(); },
         getHistory: function () { return rpc("live_history", { source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) }); },
         getLook: function (want) { return rpc("live_look", { view: want }); },
         chat: function () { var r = run(); return r && r.chat ? { id: r.chat, name: r.title } : null; },
         onWork: function (list) { working = list; paint(); },
         onSend: sendNotes,
+        onError: function () {
+          view.dispose();
+          view = null;
+          note("The 3D view stopped", "Press the build in the list to start it again");
+        },
       });
     } catch (err) {
       return note("This PC can't show 3D here", err.message);
@@ -261,7 +278,7 @@
     away = 0;
     var mine = view, r = pick !== OPEN;
     polling = true;
-    rpc("live_view", { known: view.known(), since: since, source: r ? "headless" : "open", chat: r ? pick.slice(4) : "" }).then(function (out) {
+    rpc("live_view", r ? { since: since, source: "headless", chat: pick.slice(4), lean: true } : { known: view.known(), since: since, source: "open", chat: "" }).then(function (out) {
       polling = false;
       if (mine !== view) return poll(0);
       var wait = r ? 700 : 1500;
@@ -270,7 +287,6 @@
         view.apply(out);
         since = out.pending ? "" : out.rev;
         wait = out.pending ? 0 : Math.max(wait, out.ms * 10);
-        parts();
       }
       var any = view.stats().objects;
       if (any || out.same || !out.pending) note(any ? "" : "Nothing built yet", "Parts show up here as they are made");

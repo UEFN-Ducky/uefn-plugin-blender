@@ -13,7 +13,7 @@ The view's title is the `item`. A cursor with your chat's name goes to the part 
 
 A time-lapse button plays the whole build from the first part to now, by everyone on the item. It is made from your runs: finished parts under stable names, one after the other, give a good one.
 
-The button stays above your chat until the person closes it, and only they open it again, with `/blender watch` in the chat box. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent. Teammates are in that list, with a cursor, from the moment they start, before their first part; quick helpers stand under the agent that sent them.
+The button stays above your chat until the person closes it. They bring it back with `/blender watch` in the chat box, or ask you: `blender_live_view(show=true)`. Use `show=true` only when they ask, also when `/blender watch` reaches you as a message. The camera is theirs too: nothing you build moves it. They see markers and a list of who works on what, with a Go button per agent. Teammates are in that list, with a cursor, from the moment they start, before their first part; quick helpers stand under the agent that sent them.
 
 The **Blender** tab (its button in the title bar, or Settings → Installed → Blender) shows every build at once, headless ones included, with the parts and the saved `.blend`, `.glb` and `.fbx` files. Save your work as real files in your sandbox's `work` folder (up to three folders deep): they show up there, and the person opens them in Blender with one press.
 

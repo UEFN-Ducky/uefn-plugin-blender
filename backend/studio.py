@@ -76,13 +76,13 @@ def runs(now: float | None = None) -> list[dict[str, Any]]:
         if not found or now - found[1] > DAY_S:
             continue
         try:
-            head = json.loads(found[0].read_text(encoding="utf-8"))
+            head = live_view.brief(found[0])
         except (OSError, ValueError):  # being replaced this instant: the next look has it
             continue
         out.append({
             "chat": chat, "title": (chat_title(chat) or "A chat") if chat else "Your terminal",
-            "script": str(head.get("script") or ""), "at": int(found[1] * 1000), "parts": len(head.get("objects") or []),
-            "running": not head.get("done") and now - found[1] < live_view.QUIET_S,
+            "script": head["script"], "at": int(found[1] * 1000), "parts": head["parts"],
+            "running": not head["done"] and now - found[1] < live_view.QUIET_S,
             "pid": int(found[0].stem.rpartition("-")[2] or 0),
         })
     return sorted(out, key=lambda r: r["at"], reverse=True)

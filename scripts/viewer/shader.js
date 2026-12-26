@@ -451,8 +451,9 @@ export const declared = (uniforms) => Object.entries(uniforms).map(([name, u]) =
 export const softLight = { value: [0, 1, 2, 3].map(() => new THREE.Vector3()) };
 export const hasSoftLight = { value: 0 };
 
-/** ``texture(key, wrapping, nearest)`` gives a picture of the scene. */
-export function graphMaterial(json, texture) {
+/** ``texture(key, wrapping, nearest)`` gives a picture of the scene. ``single``: see-through parts are
+ *  drawn once, not back and front: three.js sets a material up again for each of the two, every time. */
+export function graphMaterial(json, texture, single = false) {
   const { uniforms, layers, uses, unknown, body } = compile(json.graph, texture);
   const surface = json.graph.surface ? json.graph.nodes[json.graph.surface.n] : null;
   const clear = json.blend || surface?.t === "MIX_SHADER" || surface?.i.some((i) => i.k === "Alpha" && ("n" in i || i.v < 0.999));
@@ -460,7 +461,7 @@ export function graphMaterial(json, texture) {
     side: json.cull ? THREE.FrontSide : THREE.DoubleSide,
     transparent: Boolean(clear), depthWrite: !clear,
     clearcoat: uses.has("coat") ? 1 : 0, sheen: uses.has("sheen") ? 1 : 0,
-    forceSinglePass: Boolean(json.blend), // both sides in the order of the faces, as Blender draws "Blended"
+    forceSinglePass: single || Boolean(json.blend), // both sides in the order of the faces, as Blender draws "Blended"
   });
   const declare = declared(uniforms);
   const varyings = [...layers.map((l) => `varying ${width(l)} v${l};`), "varying vec3 vObj, vObjN, vWorld3, vLoc;", "varying mat3 vTurn;"].join("\n");

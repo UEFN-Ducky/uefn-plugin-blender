@@ -6,10 +6,13 @@ from __future__ import annotations
 import base64
 import functools
 import http.server
+import importlib.util
 import json
 import os
 import struct
+import sys
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -23,9 +26,9 @@ PAGE = """<!doctype html><meta charset="utf-8"><style>
 body{margin:0;background:var(--bg);color:var(--fg);font:14px system-ui}
 .editor-group{position:absolute;inset:0;display:flex;flex-direction:column}
 .chat-pane-root{flex:1;display:flex;flex-direction:column}.chat-pane-root--hidden{display:none}
-.log{flex:1}.chat-pane-input-area{padding:0 24px 24px}textarea{width:100%;height:80px;box-sizing:border-box}
+.log{flex:1}.chat-pane-input-area{padding:0 24px 24px}.chat-pane-textarea{width:100%;height:80px;box-sizing:border-box}
 </style><div class="editor-group is-focused"><div class="editor-tab is-active" data-tab-id="chat:c1">Chat</div>
-<div class="chat-pane-root"><div class="log"></div><div class="chat-pane-input-area"><textarea id="t"></textarea></div></div></div>
+<div class="chat-pane-root"><div class="log"></div><div class="chat-pane-input-area"><div id="t" class="chat-pane-textarea" role="textbox" contenteditable="true"></div></div></div></div>
 <script>
 window.__pushes = []; window.__calls = [];
 window.__uefnPanelPush = (e) => window.__pushes.push(e.type);
@@ -55,7 +58,7 @@ def cube_snapshot(rev: str = "1:1", x: float = 0.0, objects: int = 1) -> dict:
     pos, nor, idx = b"", b"", b""
     for face in range(6):
         axis, sign = face // 2, 1 if face % 2 else -1
-        for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+        for u, v in ((-1, -1), (1, -1), (1, 1), (-1, 1))[::sign]:  # counterclockwise from outside
             p = [0, 0, 0]
             p[axis], p[(axis + 1) % 3], p[(axis + 2) % 3] = sign, u, v
             pos += struct.pack("<3f", *p)
@@ -75,6 +78,16 @@ def cube_snapshot(rev: str = "1:1", x: float = 0.0, objects: int = 1) -> dict:
 
 
 class _Handler(http.server.SimpleHTTPRequestHandler):
+    rpc = None  # a test that needs the plugin's own answers puts a (method, params) function here
+
+    def do_POST(self) -> None:
+        method, params = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        body = json.dumps(_Handler.rpc(method, params)).encode()
+        self.send_response(200)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
     def do_GET(self) -> None:
         if self.path != "/":
             return super().do_GET()
@@ -126,6 +139,12 @@ def _open(page, snap: dict) -> None:
     page.wait_for_function("window.__view && window.__view.stats().objects > 0")
 
 
+def _drawn(page) -> None:
+    """The first picture is there. A browser without a graphics card takes seconds for its light."""
+    page.wait_for_function("window.__view.stats().drawn", timeout=60000)
+    page.wait_for_timeout(300)
+
+
 def _camera(page) -> list[float]:
     page.wait_for_timeout(120)
     return page.evaluate("[...window.__view.stats().camera, ...window.__view.stats().rotation]")
@@ -154,7 +173,7 @@ def test_it_opens_shows_the_scene_and_follows_changes(page) -> None:
     assert page.locator(".dbl-panel").is_visible() and page.locator(".dbl-pill").is_hidden()
     assert page.evaluate("window.__started") == [0], "it opens on the model as it is now"
     page.wait_for_function("window.__view.stats().building === 0")
-    page.wait_for_timeout(200)
+    _drawn(page)
     # The red cube is really on the canvas.
     shot = page.locator(".dbl-stage").screenshot()
     red = page.evaluate("""async (b64) => { const i = new Image(); i.src = "data:image/png;base64," + b64; await i.decode();
@@ -404,12 +423,20 @@ def test_the_button_stays_with_its_chat_until_closed_and_the_command_brings_it_b
     page.evaluate("activity('start')")
     page.wait_for_timeout(400)
     assert pill.is_hidden(), "closed is closed, also when the agent goes on"
-    page.evaluate("""() => { window.sent = []; const t = document.getElementById('t'); t.className = 'chat-pane-textarea';
-        t.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.sent.push(t.value); }); }""")
+    page.evaluate("""() => { window.sent = []; const t = document.getElementById('t');
+        t.addEventListener('input', () => { window.draft = t.textContent; });
+        t.addEventListener('keydown', (e) => { if (e.key === 'Enter') window.sent.push(t.textContent); }); }""")
     box.fill("/blender watch")
     box.press("Enter")
     page.locator(".dbl-panel").wait_for()
-    assert box.input_value() == "" and page.evaluate("window.sent") == [], "the agent never gets the command"
+    assert box.inner_text() == "" and page.evaluate("[window.draft, window.sent]") == ["", []], "the agent never gets the command"
+    page.click(".dbl-close")
+    page.click(".dbl-off")
+    # "/blender" picked from the menu of the chat box is a chip.
+    box.evaluate("""n => { n.innerHTML = '<span contenteditable="false" data-md="[/Blender](skill:blender)"><i>B</i><i>Blender</i></span>\\u00a0watch'; }""")
+    box.press("Enter")
+    page.locator(".dbl-panel").wait_for()
+    assert box.inner_text() == "" and page.evaluate("window.sent") == []
     box.fill("/blender make a car")
     box.press("Enter")
     assert page.evaluate("window.sent") == ["/blender make a car"]
@@ -417,6 +444,39 @@ def test_the_button_stays_with_its_chat_until_closed_and_the_command_brings_it_b
     box.press("Enter")
     page.locator(".dbl-panel").wait_for(state="hidden")
     assert pill.is_hidden()
+
+
+def test_the_agent_brings_a_closed_button_back_when_the_person_asks(page) -> None:
+    page.evaluate("activity('done')")
+    page.click(".dbl-off")
+    page.evaluate("activity('look')")
+    page.evaluate("activity('look', 'c1', {show: true, replayed: true})")
+    page.wait_for_timeout(400)
+    assert page.locator(".dbl-pill").is_hidden(), "nothing the agent does, now or before, opens it on its own"
+    page.evaluate("activity('look', 'c1', {show: true})")
+    page.locator(".dbl-pill").wait_for()
+
+
+def test_an_error_in_the_view_stays_in_the_view_and_the_button_is_still_there(page) -> None:
+    # Dec 25 2026: one error nobody caught, and the app turned the whole plugin off. The fixture finds those.
+    _open(page, cube_snapshot())
+    _drawn(page)
+    page.evaluate("""() => { window.kept = Element.prototype.releasePointerCapture;
+        Element.prototype.releasePointerCapture = () => { throw new Error('a press goes wrong'); }; }""")
+    _click_middle(page)
+    page.wait_for_timeout(200)
+    page.evaluate("() => { Element.prototype.releasePointerCapture = window.kept; }")
+    assert page.locator(".dbl-stage canvas").count() == 1, "a press that fails costs only the press"
+    page.evaluate("""() => { window.draw = WebGL2RenderingContext.prototype.drawElements;
+        WebGL2RenderingContext.prototype.drawElements = () => { throw new Error('nothing draws'); }; }""")
+    page.keyboard.press("f")
+    page.locator(".dbl-note", has_text="The 3D view stopped").wait_for()
+    assert page.locator(".dbl-stage canvas").count() == 0
+    page.evaluate("() => { WebGL2RenderingContext.prototype.drawElements = window.draw; }")
+    page.click(".dbl-close")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view.stats().objects === 1")
+    assert page.locator(".dbl-note").is_hidden()
 
 
 def test_the_cursor_goes_to_the_part_during_a_call_in_the_open_blender(page) -> None:
@@ -481,7 +541,7 @@ def test_flying_moves_the_camera_and_nothing_else(page) -> None:
     assert _camera(page) != flown
     page.keyboard.press("f")
     assert _camera(page)[:3] == pytest.approx(start[:3], abs=1e-3), "F shows everything again"
-    assert page.locator("#t").input_value() == "", "flying never types into the chat"
+    assert page.locator("#t").inner_text() == "", "flying never types into the chat"
     assert {c[0] for c in page.evaluate("window.__calls")} == {"live_view", "live_look"}, "the view can only read"
 
 
@@ -595,13 +655,14 @@ def test_a_click_lights_a_part_and_its_note_goes_to_the_agent_with_files(page) -
     assert "1. Part `Cube0`" in text and "make it <b>wider</b>" in text
     assert "- What I saw, my spot circled: C:/chat/view.jpg" in text and "- Attached: C:/chat/old.blend" in text
     assert _state(page)["notes"] == 0 and page.locator(".dbl-send").is_hidden()
-    assert page.locator("#t").input_value() == ""
+    assert page.locator("#t").inner_text() == ""
 
 
 def test_the_picture_with_a_note_shows_the_lit_part_and_the_spot(page) -> None:
     _app(page)
     _open(page, cube_snapshot())
     page.wait_for_function("window.__view.stats().building === 0")
+    _drawn(page)
     _click_middle(page)
     size = page.evaluate("""async () => { const i = document.querySelector('.dbl-file img'); await i.decode();
         const c = new OffscreenCanvas(i.naturalWidth, i.naturalHeight).getContext('2d'); c.drawImage(i, 0, 0);
@@ -730,6 +791,7 @@ def test_blenders_nodes_become_the_shader_and_the_light_can_be_picked(page) -> N
     page.evaluate("activity('done')")
     page.click(".dbl-pill")
     page.wait_for_function("window.__view && window.__view.stats().exact === 1 && window.__view.stats().building === 0", timeout=60000)
+    _drawn(page)
     page.wait_for_timeout(500)
     assert page.evaluate("window.__view.unknown()") == {"Red": ["NEW_IN_BLENDER_9"]}
     shot = base64.b64encode(page.locator(".dbl-stage").screenshot()).decode()
@@ -779,8 +841,12 @@ def test_the_scenes_own_lamps_and_world_light_it(page) -> None:
     assert row.get_attribute("aria-checked") == "true"
     page.locator(".dbl-lights button", has_text="Studio").click()
     page.wait_for_function("window.__view.stats().light === 'studio'")
-    page.wait_for_timeout(1000)
-    assert max(_middle(page, "3, 3")) - min(_middle(page, "3, 3")) < 25, "gray again"
+    for _ in range(40):  # Blender's own light isn't there: the plain one is made only now
+        page.wait_for_timeout(500)
+        corner = _middle(page, "3, 3")
+        if max(corner) - min(corner) < 25:
+            break
+    assert max(corner) - min(corner) < 25, f"gray again: {corner}"
     page.click(".dbl-lamp")
     row.click()
     page.wait_for_function("window.__view.stats().light === 'scene'")
@@ -798,7 +864,7 @@ def test_a_view_nobody_sees_gives_its_memory_back_and_returns_to_the_same_place(
     before = _camera(page)
     pane = "document.querySelector('.chat-pane-root').classList"
     page.evaluate(f"{pane}.add('chat-pane-root--hidden')")
-    page.wait_for_timeout(1200)
+    page.wait_for_timeout(2200)  # it looks every 1.5 seconds, and must have seen that nobody is there
     assert page.locator(".dbl-stage canvas").count() == 1, "a short look at another chat costs nothing"
     page.evaluate("() => { const now = Date.now; Date.now = () => now() + 31000; }")
     page.wait_for_function("!document.querySelector('.dbl-stage canvas')")
@@ -808,6 +874,87 @@ def test_a_view_nobody_sees_gives_its_memory_back_and_returns_to_the_same_place(
     page.evaluate(f"{pane}.remove('chat-pane-root--hidden')")
     page.wait_for_function("document.querySelector('.dbl-stage canvas') && window.__view.stats().objects === 1")
     assert _camera(page) == pytest.approx(before, abs=1e-6)
+
+
+def _plugin():
+    """backend/live_view.py itself, without the plugin around it."""
+    spec = importlib.util.spec_from_file_location("blender_live_view_for_ui", ROOT / "backend" / "live_view.py")
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def _big_team(lv, folder: Path, agents: int, parts: int) -> list[dict]:
+    """Runs as they are on disk: every agent a row of cubes, painted by a color layer of half floats. Two still build."""
+    cube = cube_snapshot()["meshes"]["mesh:cube"]
+    pos, nor, idx = (base64.b64decode(cube[k]) for k in ("pos", "nor", "idx"))
+    about = json.dumps({"verts": 24, "tris": 12, "groups": [[0, 36, 0]], "layers": [{"names": [["attr", "Dirt"]], "width": 4, "half": True}]}).encode()
+    body = pos + struct.pack("<96h", *(v * 258 for v in struct.unpack("96b", nor))) + idx + struct.pack("<4e", 0.02, 0.5, 0.02, 1) * 24
+    paint = {"color": [1, 1, 1], "metal": 0, "rough": 0.9, "alpha": 1, "images": [], "blend": False, "cull": False, "graph": {
+        "surface": {"n": 1, "s": "BSDF", "t": "SHADER"}, "nodes": [
+            {"t": "ATTRIBUTE", "p": {"attribute_name": "Dirt"}, "i": []},
+            {"t": "BSDF_PRINCIPLED", "p": {}, "i": [{"k": "Base Color", "n": 0, "s": "Color", "t": "RGBA"}, {"k": "Roughness", "v": 0.9, "t": "VALUE"}]}]}}
+    crew, now = [], time.time()
+    for a in range(agents):
+        base = folder / f"a{a}"
+        (base / "runs").mkdir(parents=True)
+        (base / "blobs").mkdir()
+        (base / "blobs" / lv._blob_name(f"mesh:cube{a}")).write_bytes(struct.pack("<I", len(about)) + about + body)
+        path = base / "runs" / f"{int((now - 60) * 1000)}-{a}.json"
+        path.write_text(json.dumps({"rev": 1, "done": a > 1, "script": "kit.py", "materials": {"Paint": paint}, "objects": [
+            {"id": f"p{a}_{n}", "mesh": f"mesh:cube{a}", "materials": ["Paint"], "wire": False,
+             "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, n * 3, a * 3, 0, 1]} for n in range(parts)]}))
+        os.utime(path, (now - a,) * 2)
+        crew.append({"chat": f"a{a}", "name": f"Ducky {a}", "base": base, "lead": {"id": "boss", "name": "Boss", "lead": None}})
+    return crew
+
+
+def test_a_team_of_twenty_is_one_quick_scene_in_its_real_colors(page, tmp_path) -> None:
+    # Dec 26 2026, 80 agents: minutes to load, everything white, a name tag on every part, and from zero with every opening.
+    lv = _plugin()
+    crew = _big_team(lv, tmp_path, 20, 25)
+    _Handler.rpc = lambda m, p: lv.together(crew, p.get("known"), p["since"], p["lean"]) if m == "live_view" else lv.shapes(crew, p["keys"])
+    page.evaluate("""() => { window.__duckyPluginHost = {forPlugin: () => ({call: async (m, p) => { window.__calls.push([m, p]);
+        return m === 'live_view' || m === 'live_shapes' ? (await fetch('/rpc', {method: 'POST', body: JSON.stringify([m, p])})).json() : {ok: false}; }})}; }""")
+    page.evaluate("activity('look', 'c1', {source: 'headless'})")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects === 500 && window.__view.stats().coming === 0")
+    _drawn(page)
+    # Who works is in the list, with a cursor; everybody else is one line.
+    rows, rest = page.locator(".dbl-agent"), page.locator(".dbl-rest")
+    assert rows.locator("b").all_inner_texts() == ["Boss", "Ducky 0", "Ducky 1"] and rest.inner_text() == "▸ 18 not working now"
+    assert len(page.evaluate("window.__view.stats().cursors")) == 2
+    rest.click()
+    assert rows.count() == 21
+    rest.click()
+    # Its colors are the ones of the layer: green, not the white of numbers read wrong.
+    page.wait_for_function("window.__view.stats().exact === 1", timeout=60000)
+    page.evaluate("window.__view.camera([36, 6, -29.9], [36, 0, -30])")
+    page.wait_for_timeout(1500)
+    color = _middle(page)
+    assert color[1] > color[0] * 1.3 and color[1] > color[2] * 1.3, color
+    # At rest all parts are drawn together, and it looks the same.
+    page.wait_for_function("window.__view.stats().together === 500", timeout=60000)
+    page.wait_for_timeout(1500)
+    assert page.evaluate("window.__view.stats().pages") < 20 and _middle(page) == pytest.approx(color, abs=12)
+    # One agent moves one part: that is all that is sent, and only that part leaves the others.
+    (path,) = (tmp_path / "a0" / "runs").glob("*.json")
+    head = json.loads(path.read_text())
+    head["rev"], head["objects"][3]["matrix"][14] = 2, 4
+    path.write_text(json.dumps(head))
+    page.wait_for_function("window.__view.stats().together === 499")
+    page.wait_for_function("window.__view.stats().building === 0")
+    assert page.evaluate("window.__view.stats().objects") == 500 and page.evaluate("window.__started.at(-1)") == 1
+    asked = [c for c in page.evaluate("window.__calls") if c[0] == "live_view"]
+    assert asked[0][1]["since"] == "" and all(c[1]["since"] and "known" not in c[1] for c in asked[1:]), "the whole list goes over once"
+    assert len([c for c in page.evaluate("window.__calls") if c[0] == "live_shapes"]) == 1, "many shapes in one reply"
+    # Closed and opened again it is there at once: nothing is fetched a second time, and nothing builds itself again.
+    page.click(".dbl-close")
+    page.evaluate("() => { window.__calls.length = window.__started.length = 0; window.__view = null; }")
+    page.click(".dbl-pill")
+    page.wait_for_function("window.__view && window.__view.stats().objects === 500")
+    assert page.evaluate("window.__started") == [0] and "live_shapes" not in [c[0] for c in page.evaluate("window.__calls")]
 
 
 def _prefs(page, **prefs) -> None:

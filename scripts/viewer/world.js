@@ -48,8 +48,9 @@ function shaderOf(world, picture) {
   });
 }
 
-/** What the world gives: its reflections, its soft light (4 colors) and its sun, if any. */
-export function createWorld(renderer, pmrem) {
+/** What the world gives: its reflections, its soft light (4 colors) and its sun, if any. ``wide``: of the
+ *  picture its reflections come from. */
+export function createWorld(renderer, pmrem, wide) {
   const shape = new THREE.PlaneGeometry(2, 2);
   const back = new THREE.Mesh(shape);
   back.frustumCulled = false;
@@ -108,7 +109,7 @@ export function createWorld(renderer, pmrem) {
     back,
     set(world, picture) {
       const material = shaderOf(world, picture);
-      const map = paint(material, 0, 2048, 1024, THREE.HalfFloatType);
+      const map = paint(material, 0, wide, wide / 2, THREE.HalfFloatType);
       map.texture.mapping = THREE.EquirectangularReflectionMapping;
       const next = pmrem.fromEquirectangular(map.texture);
       map.dispose();

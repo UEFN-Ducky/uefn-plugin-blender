@@ -273,6 +273,8 @@ export function createBuildEffects(scene, world, accent, simple) {
       node.userData.dress = list;
       if (!running.some((fx) => fx.node === node && fx.uniforms)) node.material = list;
     },
+    /** Whether one plays on this part. */
+    on: (node) => running.some((fx) => fx.node === node),
     using: () => [...running, ...shimmers.values()].flatMap((fx) => fx.extras.map((o) => o.geometry)),
     count: () => running.length,
     /** One of every kind of material the effects use, to compile before the first part needs it. */
