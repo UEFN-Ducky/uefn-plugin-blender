@@ -9,6 +9,7 @@ import http.server
 import importlib.util
 import json
 import os
+import re
 import struct
 import sys
 import threading
@@ -18,6 +19,13 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
+BRAND = json.loads((ROOT / "scripts" / "viewer" / "brand.json").read_text(encoding="utf-8"))
+BOOT_BRAND = re.compile(r"var BRAND = (\{.*?\n  \});", re.S)
+
+# Another plugin with its own copy of the view, on the same page.
+OTHER = {**BRAND, "id": "other", "label": "Other", "global": "__duckyOtherView", "event": "other_activity", "store": "uefn-ducky-other-live",
+         "notes": "uefn-ducky-other-notes", "team": "uefn-ducky-other-team", "command": "other", "app": False, "watch": "Watch Other in 3D",
+         "space": "in metres, Z up"}
 
 PAGE = """<!doctype html><meta charset="utf-8"><style>
 :root{--bg:#15161a;--card:#1e2026;--card-hover:#262932;--bg-hover:#2a2d36;--fg:#eee;--fg-dim:#aab;--muted:#778;
@@ -89,11 +97,18 @@ class _Handler(http.server.SimpleHTTPRequestHandler):
         self.wfile.write(body)
 
     def do_GET(self) -> None:
-        if self.path != "/":
+        if self.path.startswith("/other/boot.js"):
+            text = (ROOT / "ui" / "boot.js").read_text(encoding="utf-8")
+            body, kind = BOOT_BRAND.sub(lambda _m: f"var BRAND = {json.dumps(OTHER)};", text, count=1).encode(), "text/javascript"
+        elif self.path.startswith("/other/viewer.min.js"):
+            text = (ROOT / "ui" / "viewer.min.js").read_text(encoding="utf-8")
+            body, kind = text.replace(BRAND["global"], OTHER["global"]).encode(), "text/javascript"
+        elif self.path != "/":
             return super().do_GET()
-        body = PAGE.encode()
+        else:
+            body, kind = PAGE.encode(), "text/html"
         self.send_response(200)
-        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Type", f"{kind}; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -1007,6 +1022,83 @@ def test_bigger_and_unload(page) -> None:
     assert page.locator(".dbl-root").count() == 0
     page.evaluate("activity('done')")
     assert page.locator(".dbl-root").count() == 0
+
+
+def _two(page) -> None:
+    """Both plugins have a button over the chat."""
+    page.add_script_tag(url="/other/boot.js?t=1")
+    page.evaluate("""() => { window.asked = [];
+        window.__duckyPluginHost = {forPlugin: (id) => ({call: async (m, p) => { window.asked.push([id, m, p]);
+          return m === 'live_view' ? window.__reply(p) : {ok: false}; }})};
+        window.other = (phase, extra = {}) => window.__uefnPanelPush({type: 'other_activity', plugin_id: 'other', conv_id: 'c1', phase, summary: '', at: Date.now(), ...extra}); }""")
+    page.evaluate("s => { window.__reply = (p) => p.since === s.rev ? {ok: true, same: true, rev: s.rev} : s; }", cube_snapshot())
+    page.evaluate("activity('done'), other('start')")
+    page.locator(".dbl-dock[data-brand=other]").wait_for()
+    page.wait_for_timeout(600)
+
+
+def test_two_plugins_have_their_buttons_side_by_side(page) -> None:
+    page.evaluate("activity('done')")
+    mine, theirs = page.locator(".dbl-dock[data-brand=blender]"), page.locator(".dbl-dock[data-brand=other]")
+    mine.wait_for()
+    alone = mine.bounding_box()
+    _two(page)
+    a, b = mine.bounding_box(), theirs.bounding_box()
+    assert a == alone, "Blender's button stays where it was"
+    assert b["x"] + b["width"] <= a["x"] and b["y"] == a["y"]
+    assert mine.inner_text() == "Watch in 3D" and theirs.inner_text() == "Watch Other in 3D"
+    assert "is-running" in theirs.locator(".dbl-pill").get_attribute("class") and "is-running" not in mine.locator(".dbl-pill").get_attribute("class")
+    page.evaluate("other('done')")
+    assert "is-running" not in theirs.locator(".dbl-pill").get_attribute("class")
+    page.set_viewport_size({"width": 340, "height": 800})  # a narrow chat has no room for two in a row
+    page.wait_for_timeout(600)
+    a, b = mine.bounding_box(), theirs.bounding_box()
+    assert b["y"] + b["height"] <= a["y"] and b["x"] >= 0 and a["x"] >= 0
+    page.set_viewport_size({"width": 1100, "height": 800})
+    theirs.locator(".dbl-off").click()
+    page.wait_for_timeout(400)
+    assert theirs.is_hidden() and mine.is_visible()
+    assert page.evaluate("[Object.values(JSON.parse(localStorage['uefn-ducky-blender-live']))[0].closed, Object.values(JSON.parse(localStorage['uefn-ducky-other-live']))[0].closed]") == [False, True]
+
+
+def test_each_command_opens_only_its_own_view(page) -> None:
+    _two(page)
+    box = page.locator("#t")
+    mine, theirs = page.get_by_label("Blender live view"), page.get_by_label("Other live view")
+    box.fill("/other watch")
+    box.press("Enter")
+    theirs.wait_for()
+    theirs.locator("canvas").wait_for()
+    page.wait_for_timeout(600)
+    assert mine.is_hidden() and page.locator("canvas").count() == 1 and page.evaluate("window.__view") is None, "the other plugin's own 3D view"
+    assert page.locator(".dbl-dock:visible").count() == 0, "no button lies over the open view"
+    asked = [c for c in page.evaluate("window.asked") if c[1] == "live_view"]
+    assert {c[0] for c in asked} == {"other"} and {(c[2]["source"], c[2]["chat"]) for c in asked} == {("headless", "c1")}, "it has no open program to ask"
+    # The other command takes its place, and the unload of one leaves the other alone.
+    box.fill("/blender watch")
+    box.press("Enter")
+    mine.wait_for()
+    page.wait_for_function("window.__view && window.__view.stats().objects === 1")
+    assert theirs.is_hidden() and page.locator("canvas").count() == 1
+    page.evaluate("window.__duckyPluginBootCleanups.other()")
+    assert page.locator(".dbl-root").count() == 1 and mine.is_visible()
+    assert page.evaluate("[typeof window.__duckyOtherView, typeof window.__duckyBlenderView]") == ["undefined", "object"]
+    page.evaluate("activity('done')")
+    assert page.evaluate("window.__pushes.at(-1)") == "blender_activity", "every push still reaches the app"
+
+
+def test_a_part_says_which_tool_made_it(page) -> None:
+    snap = cube_snapshot(objects=2)
+    snap["objects"][1]["tool"] = "Bob"
+    _open(page, snap)
+    assert page.evaluate("window.__view.parts()") == [{"id": "Cube0", "tris": 12}, {"id": "Cube1", "tris": 12, "tool": "Bob"}]
+
+
+def test_the_scripts_have_the_brand_of_the_bundle() -> None:
+    assert json.loads(BOOT_BRAND.search((ROOT / "ui" / "boot.js").read_text(encoding="utf-8"))[1]) == BRAND
+    tab = re.search(r"var BRAND = \{(.*?)\};", (ROOT / "ui" / "studio.js").read_text(encoding="utf-8"))[1]
+    assert dict(re.findall(r'(\w+): "([^"]*)"', tab)) == {k: BRAND[k] for k in ("global", "notes", "team")}
+    assert BRAND["global"] in (ROOT / "ui" / "viewer.min.js").read_text(encoding="utf-8")
 
 
 def test_manifest_loads_the_boot_script() -> None:

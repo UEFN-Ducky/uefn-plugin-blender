@@ -5,9 +5,11 @@
 (function () {
   "use strict";
 
+  // The same as in scripts/viewer/brand.json (scripts/test_live_view_ui.py compares them).
+  var BRAND = { global: "__duckyBlenderView", notes: "uefn-ducky-blender-notes", team: "uefn-ducky-blender-team" };
   var OPEN = "open"; // the pick for the open Blender; a headless run is picked as "run:<chat>"
   var $ = function (id) { return document.getElementById(id); };
-  var CHANNEL = "uefn-plugin-ui", NOTES = "uefn-ducky-blender-notes", TEAM = "uefn-ducky-blender-team";
+  var CHANNEL = "uefn-plugin-ui", NOTES = BRAND.notes, TEAM = BRAND.team;
   var waiting = {}, asked = 0;
   var state = { online: false, runs: [], files: [] };
   var pick = "", chosen = false; // chosen: the person picked it, so a new run doesn't take over
@@ -134,7 +136,7 @@
     $("parts-title").textContent = list.length ? "Parts · " + list.length : "Parts";
     list.sort(function (a, b) { return byName(a.id, b.id); });
     draw("parts", list.slice(0, 400).map(function (p) {
-      return '<button class="dk-nav-item" data-key="' + esc(p.id) + '" title="' + esc("Show " + p.id) + '"><span>' + esc(p.id) + "</span><span>" +
+      return '<button class="dk-nav-item" data-key="' + esc(p.id) + '" title="' + esc("Show " + p.id) + '"><span>' + esc(p.id) + "</span><span>" + (p.tool ? esc(p.tool) + " · " : "") +
         (p.tris < 1000 ? p.tris : (p.tris / 1000).toFixed(p.tris < 10000 ? 1 : 0) + "k") + "</span></button>";
     }).join("") || '<div class="none">Nothing built yet</div>');
   }
@@ -211,7 +213,7 @@
     note("Loading the scene");
     var from = pick;
     try {
-      view = window.__duckyBlenderView.createView($("stage"), {
+      view = window[BRAND.global].createView($("stage"), {
         key: pick,
         getPiece: function (key, at) {
           return rpc("live_piece", { key: key, at: at, source: from === OPEN ? "open" : "headless", chat: from === OPEN ? "" : from.slice(4) });

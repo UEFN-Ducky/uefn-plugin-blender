@@ -5,6 +5,7 @@
  */
 import * as THREE from "three";
 import { createBar } from "./bar.js";
+import BRAND from "./brand.json";
 import { createCrew } from "./crew.js";
 import { createCrowd } from "./crowd.js";
 import { bytes, numbers, report, safe } from "./dom.js";
@@ -59,7 +60,7 @@ function createView(host, { onWork, onSend, onParts, onError, chat, getLook, get
   renderer.debug.checkShaderErrors = false; // it waits for the graphics card every time; paints.js looks itself
   const canvas = renderer.domElement;
   canvas.tabIndex = 0;
-  canvas.setAttribute("aria-label", "3D view of the Blender scene. Hold the right mouse button and use W A S D to fly.");
+  canvas.setAttribute("aria-label", `3D view of the ${BRAND.label} scene. Hold the right mouse button and use W A S D to fly.`);
   canvas.style.cssText = "display:block;width:100%;height:100%;outline:none;touch-action:none";
   host.appendChild(canvas);
 
@@ -672,7 +673,7 @@ function createView(host, { onWork, onSend, onParts, onError, chat, getLook, get
       materials = { ...latest.materials, ...snap.materials };
       for (const name of snap.unused) delete materials[name];
     } else {
-      const same = (a, b) => a && a.mesh === b.mesh && a.by === b.by && a.wire === b.wire && String(a.matrix) === String(b.matrix) && String(a.materials) === String(b.materials);
+      const same = (a, b) => a && a.mesh === b.mesh && a.by === b.by && a.tool === b.tool && a.wire === b.wire && String(a.matrix) === String(b.matrix) && String(a.materials) === String(b.materials);
       rows = new Map(snap.objects.map((o) => [o.id, same(had.get(o.id), o) ? had.get(o.id) : o]));
     }
     latest = { ...snap, rows, objects: [...rows.values()], materials, set: null };
@@ -970,7 +971,11 @@ function createView(host, { onWork, onSend, onParts, onError, chat, getLook, get
       wake();
     },
     unknown: () => paints.unknown(),
-    parts: () => [...nodes].map(([id, node]) => ({ id, tris: trisOf(node) })),
+    /** ``tool``: what made the part ("Bob", "Blender"), when the scene says so. */
+    parts: () => [...nodes].map(([id, node]) => {
+      const { tool } = node.userData.row;
+      return { id, tris: trisOf(node), ...(tool && { tool }) };
+    }),
     focus,
     known: () => [...geometries.keys(), ...pictures.keys(), ...coming.keys()],
     /** How much of the scene is here, from 0 to 1. */
@@ -979,4 +984,4 @@ function createView(host, { onWork, onSend, onParts, onError, chat, getLook, get
   };
 }
 
-window.__duckyBlenderView = { createView };
+window[BRAND.global] = { createView };

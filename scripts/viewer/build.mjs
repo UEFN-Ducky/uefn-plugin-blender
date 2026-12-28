@@ -1,4 +1,5 @@
-/** Bundles viewer.js (with three.js) into ui/viewer.min.js: npm install && npm run build */
+/** Bundles viewer.js (with three.js) and brand.json, which names the plugin it is for, into
+ *  ui/viewer.min.js: npm install && npm run build */
 import { build } from "esbuild";
 
 await build({

@@ -1,0 +1,14 @@
+{
+  "id": "blender",
+  "label": "Blender",
+  "global": "__duckyBlenderView",
+  "event": "blender_activity",
+  "store": "uefn-ducky-blender-live",
+  "notes": "uefn-ducky-blender-notes",
+  "team": "uefn-ducky-blender-team",
+  "command": "blender",
+  "app": true,
+  "watch": "Watch in 3D",
+  "space": "in Blender",
+  "light": "Light: the scene's own, or one of Blender's Material Preview"
+}

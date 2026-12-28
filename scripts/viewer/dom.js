@@ -1,3 +1,5 @@
+import BRAND from "./brand.json";
+
 /** Megabytes at a time come through here while the view moves: a plain loop is many times faster than Uint8Array.from. */
 export function bytes(b64) {
   if (Uint8Array.fromBase64) return Uint8Array.fromBase64(b64);
@@ -12,7 +14,7 @@ export function numbers(Type, raw) {
   return new Type(own.buffer, own.byteOffset, own.byteLength / size);
 }
 
-export const report = (err) => console.error("[blender] 3D view", err);
+export const report = (err) => console.error(`[${BRAND.id}] 3D view`, err);
 
 /** For everything the browser calls: the app switches the whole plugin off for an error nobody caught. */
 export const safe = (fn) => (...args) => {

@@ -5,6 +5,7 @@
  * materials with the same nodes.
  */
 import * as THREE from "three";
+import BRAND from "./brand.json";
 import { report, safe } from "./dom.js";
 import { plainColor } from "./plain.js";
 import { graphMaterial } from "./shader.js";
@@ -47,7 +48,7 @@ export function createPaints({ renderer, scene, camera, target, pictures, many, 
   function works(material) {
     const gl = renderer.getContext(), made = renderer.properties.get(material).currentProgram;
     if (!made || gl.getProgramParameter(made.program, gl.LINK_STATUS)) return true;
-    console.warn("[blender] a material keeps its simple look", gl.getProgramInfoLog(made.program));
+    console.warn(`[${BRAND.id}] a material keeps its simple look`, gl.getProgramInfoLog(made.program));
     return false;
   }
 

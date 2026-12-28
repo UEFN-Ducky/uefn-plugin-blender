@@ -1,7 +1,8 @@
 /**
- * Blender shell.boot: a button floats above the chat box of every agent that uses Blender, until
- * the person closes it ("/blender watch" brings it back). Pressing it opens a 3D view of the
- * scene the agent is building, to fly around in (look only) and to leave notes on for the agents.
+ * shell.boot of the 3D view: a button floats above the chat box of every agent that uses the tool
+ * BRAND names, until the person closes it ("/blender watch" brings Blender's back). Pressing it opens
+ * a 3D view of the scene the agent is building, to fly around in (look only) and to leave notes on
+ * for the agents. Two plugins may each load their own copy, with their own brand.
  *
  * It runs in the app's own window because only that can sit above the chat box. Everything is
  * on <body>, placed over the chat with its measured box: React owns the chat's own elements.
@@ -9,10 +10,27 @@
 (function () {
   "use strict";
 
-  var PID = "blender";
+  // Which plugin this copy is for: the same as scripts/viewer/brand.json. ``app``: the tool also has a
+  // window of its own to watch, next to the runs without one.
+  var BRAND = {
+    "id": "blender",
+    "label": "Blender",
+    "global": "__duckyBlenderView",
+    "event": "blender_activity",
+    "store": "uefn-ducky-blender-live",
+    "notes": "uefn-ducky-blender-notes",
+    "team": "uefn-ducky-blender-team",
+    "command": "blender",
+    "app": true,
+    "watch": "Watch in 3D",
+    "space": "in Blender",
+    "light": "Light: the scene's own, or one of Blender's Material Preview"
+  };
+  var PID = BRAND.id, LABEL = BRAND.label;
+  var OPENED = "ducky-3d-view-opened"; // every copy of this script hears when one of them opens its view
   var RECENT_MS = 10 * 60 * 1000; // an older push is history, and an agent this quiet is gone
   var KEEP_MS = 7 * 24 * 3600 * 1000; // a chat's button is remembered this long after its last build
-  var STORE = "uefn-ducky-blender-live";
+  var COMMAND = new RegExp("^\\s*(?:\\/" + BRAND.command + "|\\[\\/?" + BRAND.command + "\\]\\(skill:" + BRAND.command + "\\))\\s+(watch|close)\\s*$", "i");
   var LOST_MS = 15 * 1000; // a stopped turn never says "done": ask Blender again after this
   var IDLE_POLL_MS = 1500;
   var HEADLESS_POLL_MS = 700; // reading a headless run's files never holds Blender up
@@ -49,7 +67,7 @@
     return Promise.reject(new Error("Update UEFN Ducky to use the live view"));
   }
 
-  /** The plugin's own settings (Settings, Installed, Blender). */
+  /** The plugin's own settings (Settings, Installed). */
   function setting(id, fallback) {
     try {
       var v = window.__duckyPluginHost.forPlugin(PID).prefs.get()[id];
@@ -93,20 +111,23 @@
       var c = chats[id];
       if (Date.now() - c.at < KEEP_MS) keep[id] = { at: c.at, source: c.source, name: c.name, item: c.item, closed: c.closed };
     });
-    try { localStorage.setItem(STORE, JSON.stringify(keep)); } catch (e) { /* storage is off: this session only */ }
+    try { localStorage.setItem(BRAND.store, JSON.stringify(keep)); } catch (e) { /* storage is off: this session only */ }
   }
 
   function restore() {
     var saved = {};
-    try { saved = JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { /* none, or not ours */ }
+    try { saved = JSON.parse(localStorage.getItem(BRAND.store)) || {}; } catch (e) { /* none, or not ours */ }
     Object.keys(saved).forEach(function (id) {
       if (Date.now() - saved[id].at < KEEP_MS) Object.assign(rowOf(id), saved[id]);
     });
   }
 
+  /** Where a build is watched. A tool without a window of its own only has runs. */
+  function sourceOf(source) { return BRAND.app ? source || "open" : "headless"; }
+
   function rowOf(id) {
     return chats[id] || (chats[id] = {
-      at: 0, running: false, since: 0, summary: "", source: "open", name: "", item: "", parts: [], lead: null, closed: false,
+      at: 0, running: false, since: 0, summary: "", source: sourceOf(), name: "", item: "", parts: [], lead: null, closed: false,
     });
   }
 
@@ -124,6 +145,24 @@
       || panes.filter(function (p) { return p.closest(".editor-group.is-focused"); })[0] || panes[0] || null;
   }
 
+  /** What another plugin's copy of this script shows over the same chat: its button or its view. */
+  function others(cls, chat) {
+    return Array.prototype.filter.call(document.querySelectorAll(cls), function (n) {
+      return !root.contains(n) && n.dataset.chat === chat && n.getClientRects().length > 0;
+    });
+  }
+
+  /** Buttons over one chat stand side by side, in the order of their names; without room, on top. */
+  function shift(chat, room) {
+    var wide = 0, tall = 0;
+    others(".dbl-dock", chat).forEach(function (n) {
+      if (n.dataset.brand >= PID) return;
+      wide += n.offsetWidth + GAP;
+      tall += n.offsetHeight + GAP;
+    });
+    return wide + dock.offsetWidth <= room ? { left: wide, up: 0 } : { left: 0, up: tall };
+  }
+
   function place() {
     if (document.hidden) return;
     var pane = findPane();
@@ -133,16 +172,23 @@
       root.hidden = true;
       return;
     }
+    var chat = chatOf(pane);
+    if (!here && others(".dbl-panel", chat).length) { // another plugin's view is open where the button stands
+      root.hidden = true;
+      return;
+    }
     var area = box.getBoundingClientRect(), whole = pane.getBoundingClientRect();
     var pad = parseFloat(getComputedStyle(box).paddingRight) || 0;
+    dock.dataset.chat = panel.dataset.chat = chat;
     root.hidden = false;
     dock.hidden = here;
     panel.hidden = !here;
     if (here && parked) mount(openFor, true);
     if (!here) {
-      dock.style.right = Math.round(window.innerWidth - area.right + pad) + "px";
-      dock.style.bottom = Math.round(window.innerHeight - area.top + GAP) + "px";
-      pill.classList.toggle("is-running", chats[chatOf(pane)].running);
+      var by = shift(chat, area.width - pad * 2);
+      dock.style.right = Math.round(window.innerWidth - area.right + pad + by.left) + "px";
+      dock.style.bottom = Math.round(window.innerHeight - area.top + GAP + by.up) + "px";
+      pill.classList.toggle("is-running", chats[chat].running);
       return;
     }
     panel.classList.toggle("is-big", big);
@@ -201,19 +247,20 @@
 
     pill = el("button", "dbl-pill");
     pill.type = "button";
-    pill.title = "Watch the agent build in Blender";
-    pill.append(el("span", "dbl-dot"), el("span", "", "Watch in 3D"));
+    pill.title = "Watch the agent build in " + LABEL;
+    pill.append(el("span", "dbl-dot"), el("span", "", BRAND.watch));
     pill.onclick = function () { openView(current()); };
     dock = el("div", "dbl-dock");
-    dock.append(pill, button("dbl-icon dbl-off", "Close (type /blender watch to bring it back)", "M18 6 6 18M6 6l12 12", function () {
+    dock.dataset.brand = PID;
+    dock.append(pill, button("dbl-icon dbl-off", "Close (type /" + BRAND.command + " watch to bring it back)", "M18 6 6 18M6 6l12 12", function () {
       closeButton(current());
     }));
 
     panel = el("section", "dbl-panel");
-    panel.setAttribute("aria-label", "Blender live view");
+    panel.setAttribute("aria-label", LABEL + " live view");
     panel.hidden = true;
     var head = el("div", "dbl-head");
-    title = el("strong", "dbl-title", "Blender");
+    title = el("strong", "dbl-title", LABEL);
     status = el("span", "dbl-status");
     status.setAttribute("role", "status");
     var grow = button("dbl-icon dbl-grow", "Bigger", "M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7", function () {
@@ -273,9 +320,9 @@
     if (!open) return;
     var last = chats[openFor], running = Boolean((last && last.running) || active);
     panel.classList.toggle("is-running", running);
-    title.textContent = title.title = (last && (last.item || last.name)) || "Blender";
+    title.textContent = title.title = (last && (last.item || last.name)) || LABEL;
     var share = view ? view.loaded() : 1;
-    status.textContent = status.title = offline ? "Blender isn't open"
+    status.textContent = status.title = offline ? LABEL + " isn't open"
       : share > 0 && share < 1 ? "Loading the scene, " + Math.floor(share * 100) + "%"
       : running ? workText()
         : (last && last.summary) || "Up to date";
@@ -297,13 +344,13 @@
   // ----------------------------------------------------------------- the view
   var loading = null;
   function loadViewer() {
-    if (window.__duckyBlenderView) return Promise.resolve(window.__duckyBlenderView);
+    if (window[BRAND.global]) return Promise.resolve(window[BRAND.global]);
     if (!loading) {
       loading = new Promise(function (resolve, reject) {
         var s = document.createElement("script");
         s.src = base + "viewer.min.js" + version;
         s.dataset.pluginId = PID;
-        s.onload = function () { resolve(window.__duckyBlenderView); };
+        s.onload = function () { resolve(window[BRAND.global]); };
         s.onerror = function () { loading = null; s.remove(); reject(new Error("The 3D view didn't load")); };
         document.head.appendChild(s);
       });
@@ -314,6 +361,7 @@
   function openView(id, quiet) {
     if (id === null || (open && openFor === id)) return;
     closeView();
+    window.dispatchEvent(new CustomEvent(OPENED, { detail: { brand: PID, chat: id } }));
     openFor = id;
     open = true;
     parked = null;
@@ -369,7 +417,7 @@
   }
 
   function dropView() {
-    try { if (view) view.dispose(); } catch (e) { console.warn("[blender] live view", e); }
+    try { if (view) view.dispose(); } catch (e) { console.warn("[" + PID + "] live view", e); }
     view = null;
   }
 
@@ -379,7 +427,7 @@
     clearTimeout(pollTimer);
     clearTimeout(teamTimer);
     dropView();
-    paint("The 3D view stopped. Close it and press Watch in 3D again.");
+    paint("The 3D view stopped. Close it and press " + BRAND.watch + " again.");
   }
 
   function recolor() {
@@ -392,7 +440,7 @@
     closeView();
   }
 
-  /** The person closed the button: it stays away from this chat until "/blender watch". */
+  /** The person closed the button: it stays away from this chat until the command brings it back. */
   function closeButton(id) {
     if (open && openFor === id) closeView();
     if (!chats[id]) return;
@@ -404,7 +452,7 @@
   function watch(id) {
     rpc("live_source", { chat: id }).then(function (out) { return out || {}; }, function () { return {}; }).then(function (out) {
       var known = Boolean(chats[id]), row = rowOf(id);
-      if (out.source && (!known || !row.running)) row.source = out.source;
+      if (out.source && (!known || !row.running)) row.source = sourceOf(out.source);
       row.name = out.name || row.name;
       row.item = out.item || row.item;
       row.closed = row.dismissed = false;
@@ -414,7 +462,7 @@
     });
   }
 
-  // ------------------------------------------------------------- /blender watch
+  // --------------------------------------------------- "/blender watch", "/blender close"
   /** What the chat box says. It is an editable element, and "/blender" picked from its menu a chip in it. */
   function written(box) {
     if ("value" in box) return box.value; // an app from before Sep 27 2026 has a text field
@@ -431,7 +479,7 @@
 
   /** Plugins can't add commands to the chat box, so this one is taken out before it is sent. */
   function command(box) {
-    var m = box && /^\s*(?:\/blender|\[\/?blender\]\(skill:blender\))\s+(watch|close)\s*$/i.exec(written(box));
+    var m = box && COMMAND.exec(written(box));
     var id = m && chatOf(box.closest(".chat-pane-root"));
     if (!id) return false;
     empty(box);
@@ -456,10 +504,16 @@
 
   function openByItself(id) {
     if (open || chats[id].dismissed || chats[id].closed || !setting("live_auto_open", false)) return;
-    if (current() === id) openView(id, true);
+    if (current() === id && !(root && others(".dbl-panel", id).length)) openView(id, true);
   }
 
-  function closeView() {
+  /** One view at a time over a chat: another plugin's makes room for this one, and this one for it. */
+  function onOpened(e) {
+    if (e.detail.brand !== PID && open && openFor === e.detail.chat) closeView(true);
+  }
+  window.addEventListener(OPENED, onOpened);
+
+  function closeView(quiet) {
     if (!open) return;
     if (big) setBig(false);
     open = false;
@@ -472,7 +526,7 @@
     active = 0;
     here = false;
     place();
-    if (!dock.hidden) pill.focus({ preventScroll: true });
+    if (!quiet && !dock.hidden) pill.focus({ preventScroll: true });
   }
 
   function poll(delay) {
@@ -512,7 +566,7 @@
         offline = Boolean(out.offline);
         dirty = true;
         // Busy: keep what is on screen. Closed or failed: say so when there is nothing to show.
-        paint(view.stats().objects ? undefined : out.busy ? "Blender is busy with a step. The scene shows up when it's done." : out.error || "Blender didn't answer");
+        paint(view.stats().objects ? undefined : out.busy ? LABEL + " is busy with a step. The scene shows up when it's done." : out.error || LABEL + " didn't answer");
         return poll(out.busy ? 3000 : 5000);
       }
       offline = false;
@@ -544,7 +598,7 @@
       polling = false;
       if (mine !== session || !view) return poll(0);
       dirty = true;
-      paint(view.stats().objects ? undefined : (err && err.message) || "Blender didn't answer");
+      paint(view.stats().objects ? undefined : (err && err.message) || LABEL + " didn't answer");
       poll(5000);
     });
   }
@@ -615,7 +669,7 @@
     return saving.then(function () {
       var text = "My notes on the 3D view" + (item ? " of " + item : "") + ":\n\n" + out.notes.map(function (n, i) {
         var at = n.at.map(function (v) { return v.toFixed(3); }).join(", ");
-        return (i + 1) + ". " + (n.part ? "Part `" + n.part + "`" + (n.maker ? ", made by " + n.maker : "") : "The whole model") + ", at (" + at + ") in Blender"
+        return (i + 1) + ". " + (n.part ? "Part `" + n.part + "`" + (n.maker ? ", made by " + n.maker : "") : "The whole model") + ", at (" + at + ") " + BRAND.space
           + (n.text ? "\n" + n.text : "")
           + n.files.map(function (f) { return "\n- " + (f.view ? "What I saw, my spot circled" : "Attached") + ": " + f.path; }).join("");
       }).join("\n\n") + "\n\nOpen the pictures and files first. If other agents build this with you, you decide who does which note, and pass its files on.";
@@ -629,16 +683,16 @@
     });
   }
 
-  /** The Blender tab is a walled page that can't reach the chats: it hands its notes to this one,
+  /** The plugin's tab is a walled page that can't reach the chats: it hands its notes to this one,
    *  and asks it who works. */
   function onTabNotes(e) {
     var d = e.data;
-    if (!d || (d.channel !== "uefn-ducky-blender-notes" && d.channel !== "uefn-ducky-blender-team") || !d.id) return;
+    if (!d || (d.channel !== BRAND.notes && d.channel !== BRAND.team) || !d.id) return;
     var ours = Array.prototype.some.call(document.querySelectorAll("iframe"), function (f) {
-      return f.contentWindow === e.source && /\/plugin-ui\/blender\//.test(f.src);
+      return f.contentWindow === e.source && f.src.indexOf("/plugin-ui/" + PID + "/") >= 0;
     });
     if (!ours) return;
-    if (d.channel === "uefn-ducky-blender-team") {
+    if (d.channel === BRAND.team) {
       if (d.ask) whoWorks().then(function (now) { e.source.postMessage({ channel: d.channel, id: d.id, now: now }, "*"); });
       return;
     }
@@ -651,28 +705,29 @@
   function onPush(event) {
     if (!event) return;
     if (event.type === "appearance_changed") return void setTimeout(recolor, 300);
-    if (event.type !== "blender_activity" || Date.now() - event.at > RECENT_MS) return;
+    if (event.type !== BRAND.event || Date.now() - event.at > RECENT_MS) return;
     var id = event.conv_id || "";
-    var row = rowOf(id);
+    var row = rowOf(id), source = sourceOf(event.source);
     row.lead = event.lead || row.lead;
     if (event.show && !event.replayed) row.closed = row.dismissed = false; // the person asked its agent for the button
     // Its lead and its teammates get the button too: they watch the same build.
     (event.watchers || []).forEach(function (other) {
       if (chats[other]) return;
-      Object.assign(rowOf(other), { at: event.at, source: event.source || "open", item: event.item || "" });
+      Object.assign(rowOf(other), { at: event.at, source: source, item: event.item || "" });
     });
     if (event.name) row.name = event.name;
     if (event.item) row.item = event.item;
     row.at = Math.max(row.at, event.at);
     // Only looking at the open Blender (a status check) never takes the view off a headless run.
-    if (event.phase === "look" && event.source !== "headless" && row.source === "headless") return show();
-    if ((event.source || "open") !== row.source) {
-      row.source = event.source || "open";
+    if (event.phase === "look" && source !== "headless" && row.source === "headless") return show();
+    if (source !== row.source) {
+      row.source = source;
       row.running = false;
       row.summary = "";
     }
     if (row.source === "headless") {
-      row.running = !event.replayed && event.live !== false; // the open view reads the run itself and corrects this
+      var over = event.phase === "done" || event.phase === "error";
+      row.running = !event.replayed && event.live !== false && !over; // the open view reads the run itself and corrects this
       show();
       if (row.running) openByItself(id);
       return poll(0);
@@ -705,7 +760,7 @@
       ((out && out.runs) || []).forEach(function (run) {
         var row = chats[run.chat];
         if (row && row.at >= run.at) return;
-        onPush({ type: "blender_activity", conv_id: run.chat, phase: "look", source: "headless", at: run.at, name: run.name, item: run.item });
+        onPush({ type: BRAND.event, conv_id: run.chat, phase: "look", source: "headless", at: run.at, name: run.name, item: run.item });
       });
     }, function () { finding = false; });
   }
@@ -714,7 +769,7 @@
   // The app's push bus keeps a wrapper installed before it, and this one passes every push on.
   var prevPush = window.__uefnPanelPush;
   function panelPush(event) {
-    try { onPush(event); } catch (e) { console.warn("[blender] live view", e); }
+    try { onPush(event); } catch (e) { console.warn("[" + PID + "] live view", e); }
     if (typeof prevPush === "function") return prevPush.apply(this, arguments);
   }
   window.__uefnPanelPush = panelPush;
@@ -732,12 +787,13 @@
     chats = {};
     window.removeEventListener("resize", onResize);
     window.removeEventListener("message", onTabNotes);
+    window.removeEventListener(OPENED, onOpened);
     window.removeEventListener("keydown", onCommand, true);
     window.removeEventListener("click", onCommand, true);
     if (root) root.remove();
     root = null;
     onPush = function () {}; // another plugin may have wrapped this one: stay in the chain, do nothing
     if (window.__uefnPanelPush === panelPush) window.__uefnPanelPush = prevPush;
-    delete window.__duckyBlenderView;
+    delete window[BRAND.global];
   };
 })();

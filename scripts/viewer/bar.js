@@ -2,6 +2,7 @@
  * The toolbar at the bottom of the view, made like the one under the app's workflow canvas:
  * Select, Hand and Comment, then fit, speed, replay and help.
  */
+import BRAND from "./brand.json";
 import { el, iconButton, safe } from "./dom.js";
 
 const CSS = `
@@ -73,7 +74,7 @@ export function createBar(host, { onTool, onFit, onReplay, onSpeed, onLight, lig
     });
     return b;
   }));
-  const lamp = iconButton("dbl-lamp", "Light: the scene's own, or one of Blender's Material Preview", '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));
+  const lamp = iconButton("dbl-lamp", BRAND.light, '<circle cx="12" cy="12" r="4.500"/><path d="M12 2v2.500M12 19.500V22M4.900 4.900l1.800 1.800M17.300 17.300l1.800 1.800M2 12h2.500M19.500 12H22M4.900 19.100l1.800-1.800M17.300 6.700l1.800-1.800"/>', () => showLights(lights.hidden));
   const sep = () => {
     const s = el("span", "dbl-sep");
     s.setAttribute("aria-hidden", "true");
