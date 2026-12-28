@@ -15,6 +15,7 @@ from . import live_view, studio
 MAX_CHATS = 200
 _LOCK = threading.Lock()
 _FEEDS: dict[tuple[str, str], tuple[float, list[dict[str, Any]]]] = {}
+_TOGETHER_S = 3600.0
 _FEEDS_S = 3.0  # an open view asks many times a second while it loads; who is on the build changes seldom
 
 
@@ -26,8 +27,41 @@ def _read(folder: str) -> dict[str, str]:
         return {}
 
 
+def _bob(folder: str) -> Path | None:
+    """Where the Bob plugin keeps its builds, a folder per chat; None while it is not there or off."""
+    try:
+        from backend.plugin_api import is_plugin_enabled
+
+        if not is_plugin_enabled("bob"):
+            return None
+    except Exception:  # an app that can't say: its files do
+        pass
+    root = Path(folder).parent.parent / "bob" / "live"
+    return root if root.is_dir() else None
+
+
+def _items(folder: str) -> dict[str, str]:
+    """chat -> what it builds, also for the agents who said so to Bob."""
+    bob = _bob(folder)
+    return {**(_read(str(bob)) if bob else {}), **_read(folder)}
+
+
+def _bob_feeds(folder: str, chats: Iterable[str]) -> dict[str, Path]:
+    """chat -> the folder of its Bob builds."""
+    bob = _bob(folder)
+    return {c: bob / c for c in chats if c and (bob / c / "runs").is_dir()} if bob else {}
+
+
+def _bob_chats(folder: str) -> list[str]:
+    bob = _bob(folder)
+    try:
+        return [p.name for p in bob.iterdir() if p.is_dir()] if bob else []
+    except OSError:
+        return []
+
+
 def item_of(folder: str, chat: str) -> str:
-    return _read(folder).get(chat, "") if chat else ""
+    return _items(folder).get(chat, "") if chat else ""
 
 
 def set_item(folder: str, chat: str, item: str) -> str:
@@ -72,7 +106,7 @@ def mates(folder: str, chat: str, boxes: Iterable[str] = ()) -> list[str]:
     besides those that named an item). Teammates who named another item build something else."""
     if not chat:
         return [chat]
-    items = {c: name.casefold() for c, name in _read(folder).items()}
+    items = {c: name.casefold() for c, name in _items(folder).items()}
     mine, team = items.get(chat, ""), _groups(chat)[-1:]
     out = [chat]
     for c in dict.fromkeys([*items, *boxes]):
@@ -115,9 +149,29 @@ def feeds(folder: str, chat: str) -> list[dict[str, Any]]:
     if known and time.monotonic() - at < _FEEDS_S:
         return known
     boxes = live_view.sandboxes(live_view.sandbox_roots(), None, studio.DAY_S)
-    out = [{"chat": c, "name": studio.chat_title(c), "base": live_view.feed_dir(boxes[c]), "lead": lead_of(c)}
-           for c in mates(folder, chat, boxes) if c in boxes]
+    crew = mates(folder, chat, [*boxes, *_bob_chats(folder)])
+    out = [{"chat": c, "name": studio.chat_title(c), "base": live_view.feed_dir(boxes[c]), "lead": lead_of(c), "tool": live_view.TOOL}
+           for c in crew if c in boxes]
+    out += _others(folder, chat, out, _bob_feeds(folder, crew), "bob")
     _FEEDS[(folder, chat)] = (time.monotonic(), out)
+    return out
+
+
+def _others(folder: str, chat: str, mine: list[dict[str, Any]], bases: dict[str, Path], tool: str) -> list[dict[str, Any]]:
+    """What the crew built with the other tool for the same model: under the same item, or, when nobody
+    named one, around the time of the last build here. ``bases``: chat -> where its builds with it are."""
+    if not bases:
+        return []
+    last = max((run[1] for who in mine if (run := live_view.newest_run(who["base"]))), default=0.0)
+    bob = _bob(folder)
+    said = _read(str(bob)) if bob else {}
+    item, out = item_of(folder, chat).casefold(), []
+    for c, base in bases.items():
+        run, his = live_view.newest_run(base), said.get(c, "").casefold()
+        if not run or time.time() - run[1] > studio.DAY_S:
+            continue
+        if his == item if his and item else run[1] > last - _TOGETHER_S:
+            out.append({"chat": c, "name": studio.chat_title(c), "base": base, "lead": lead_of(c), "tool": tool})
     return out
 
 
@@ -145,6 +199,6 @@ def builds(folder: str, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 def newest(folder: str, chat: str) -> float:
     """When the crew's headless runs last wrote something (0: never, or over a day ago)."""
-    found = [run[1] for who in feeds(folder, chat) if (run := live_view.newest_run(who["base"]))]
+    found = [run[1] for who in feeds(folder, chat) if who.get("tool", live_view.TOOL) == live_view.TOOL and (run := live_view.newest_run(who["base"]))]
     at = max(found, default=0.0)
     return at if time.time() - at < studio.DAY_S else 0.0

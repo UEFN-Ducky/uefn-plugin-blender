@@ -48,22 +48,38 @@ def _blob(bases: list[Path], key: str) -> dict[str, Any] | None:
     return None
 
 
+def _name(name: str, owner: str, owners: dict[str, str]) -> str:
+    n, free = 1, name
+    while owners.setdefault(free, owner) != owner:
+        n += 1
+        free = f"{name} ({n})"
+    return free
+
+
 def history(crew: list[dict[str, Any]]) -> dict[str, Any]:
-    """{events: [{at, by, set, gone}], materials, blobs} of the crew ({chat, base} each). ``blobs``
+    """{events: [{at, by, set, gone}], materials, blobs} of the crew ({chat, base, tool} each). ``blobs``
     says what ``live_piece`` can give for each mesh and picture."""
     raw: list[tuple[float, str, str, dict[str, Any]]] = []
     materials: dict[str, Any] = {}
+    owners: dict[str, str] = {}  # part -> who made it: another tool's part of that name gets a number
     for who in crew:
-        runs = who["base"] / "runs"
+        runs, tool = who["base"] / "runs", who.get("tool", live_view.TOOL)
+        # Bob's folder also holds the chat's other models, and no two of its projects share a part.
+        own = {Path(file).stem: f"bob:{script}" for _at, file, _stamp, script in live_view.bob_runs(who["base"])} if tool == "bob" else None
         for stem in sorted({p.stem for end in ("*.log", "*.json") for p in runs.glob(end)}):
+            if own is not None and stem not in own:
+                continue
+            owner = own[stem] if own else tool
             names: dict[str, str] = {}
             for line in _lines(runs / f"{stem}.json"):
                 for name, material in line["materials"].items():
                     # A color that changes on the way is another material: both show at their time.
                     names[name] = f"{name}@{hashlib.blake2b(json.dumps(material, sort_keys=True).encode(), digest_size=5).hexdigest()}"
                     materials[names[name]] = material
-                rows = [{**o, "materials": [names.get(n) for n in o["materials"]]} for o in line["set"] if not live_view.is_starter(o)]
-                raw.append((line["at"], who["chat"], stem, {"set": rows, "gone": line["gone"], "names": dict(names)}))
+                rows = [{**o, "materials": [names.get(n) for n in o["materials"]]} for o in line["set"] if tool == "bob" or not live_view.is_starter(o)]
+                rows = [{**o, "id": _name(o["id"], owner, owners), "tool": tool} for o in rows]
+                raw.append((line["at"], who["chat"], stem, {
+                    "set": rows, "gone": [_name(i, owner, owners) for i in line["gone"]], "names": dict(names)}))
     raw.sort(key=lambda r: r[0])
     now: dict[str, tuple[str, dict[str, Any]]] = {}  # part -> the run that made it like this, and how it is
     scenes: dict[str, dict[str, dict[str, Any]]] = {}  # run -> its own parts

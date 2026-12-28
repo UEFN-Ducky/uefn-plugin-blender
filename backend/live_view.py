@@ -41,6 +41,7 @@ TIMEOUT_S = 8.0
 SCRIPT_NAME = "uefn_ducky_live.py"
 OPEN_HISTORY = "open"  # in the plugin's folder: what the open Blender built, for the time-lapse
 FEED_PARTS = ("UEFN-Ducky", "blender_live")
+TOOL = "blender"  # what made a part, when its feed does not say: the other one is "bob"
 # A run that wrote nothing for this long was killed: it never says it is done.
 QUIET_S = 180.0
 MAX_RUNS = 12  # of one chat, side by side
@@ -329,12 +330,46 @@ def newest_run(base: Path) -> tuple[Path, float] | None:
     return (Path(files[0][1]), files[0][0]) if files else None
 
 
-def side_by_side(base: Path) -> list[tuple[Path, float, float, tuple[int, int]]]:
-    """(file, start, last write, version) of the newest run and of the runs that went on at the same
-    time: one agent building parts in parallel. A run that ended before those began is an old version."""
+def _labels(base: Path) -> dict[str, str]:
+    """Which model each of a chat's Bob projects is a part of, as the Bob plugin wrote it down: a build
+    takes milliseconds there, so times can't tell parts of one model from two models."""
+    try:
+        rows = json.loads((base / "labels.json").read_text(encoding="utf-8"))
+        return {str(k): str(v) for k, v in rows.items()}
+    except (OSError, ValueError, AttributeError):
+        return {}
+
+
+def bob_runs(base: Path) -> list[tuple[float, str, tuple[int, int], str]]:
+    """``_files`` and the project of each, for Bob's runs that belong to the same model as the newest."""
+    labels, out, label = _labels(base), [], ""
+    for at, file, stamp in _files(base):
+        try:
+            script = brief(Path(file))["script"]
+        except (OSError, ValueError):  # being replaced this instant: the next look has it
+            continue
+        his = labels.get(script, script).casefold()
+        label = label if out else his
+        if his == label:
+            out.append((at, file, stamp, script))
+    return out
+
+
+def side_by_side(base: Path, tool: str = TOOL) -> list[tuple[Path, float, float, tuple[int, int]]]:
+    """(file, start, last write, version) of the runs that make up a chat's scene now.
+    Bob: the last run of each project that is part of the same model as the newest.
+    Blender: the newest run and those that went on at the same time: one agent building parts in
+    parallel. A run that ended before those began is an old version."""
+    if tool == "bob":
+        last: dict[str, tuple[float, str, tuple[int, int]]] = {}
+        for at, file, stamp, script in bob_runs(base):
+            last.setdefault(script, (at, file, stamp))
+        files = list(last.values())[:MAX_RUNS]
+    else:
+        files = _files(base)[:MAX_RUNS]
     out: list[tuple[Path, float, float, tuple[int, int]]] = []
-    for at, file, stamp in _files(base)[:MAX_RUNS]:
-        if out and at <= min(r[1] for r in out):
+    for at, file, stamp in files:
+        if tool != "bob" and out and at <= min(r[1] for r in out):
             break
         path = Path(file)
         first = path.stem.partition("-")[0]
@@ -414,11 +449,20 @@ def lighting(heads: list[dict[str, Any]]) -> dict[str, Any]:
     return {"lamps": [x for x in lit["lamps"] if not is_starter_lamp(x)], "world": lit.get("world"), "rays": lit.get("rays"), "view": lit.get("view")}
 
 
+def _is_twin(row: dict[str, Any], o: dict[str, Any], run: dict[str, Any]) -> bool:
+    """Two parts of one name are one part: never when two tools made them. Bob's parts mostly stand at
+    the middle of the scene, so there the place says nothing, but the project does."""
+    if row["tool"] != run["tool"]:
+        return False
+    shape, place = row["mesh"] == o["mesh"], row["matrix"] == o["matrix"]
+    return row["_script"] == run["script"] or (shape and place) if run["tool"] == "bob" else shape or place
+
+
 def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Path]]:
-    """One scene from several (newest first). A part two runs hold under one name, with the same
-    shape or in the same place, is one part: the newest version, credited to whoever had that shape
-    first. Different parts that share a name are all kept. Equal materials are one material. Also
-    says whose folder has each shape and picture."""
+    """One scene from several (newest first). A part two runs hold under one name (``_is_twin``) is one
+    part: the newest version, credited to whoever had that shape first. Different parts that share a
+    name are all kept. Equal materials are one material. Also says whose folder has each shape and
+    picture."""
     kept: dict[str, list[dict[str, Any]]] = {}
     materials: dict[str, Any] = {}
     same: dict[str, str] = {}  # what a material says -> its name in the scene
@@ -433,19 +477,20 @@ def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, 
                     where.setdefault(key, run["base"])
             names[name] = same[stamp]
         for o in run["head"]["objects"]:
-            if is_starter(o):
+            if run["tool"] == "blender" and is_starter(o):
                 continue
             rows = kept.setdefault(o["id"], [])
-            twin = next((k for k in rows if k["mesh"] == o["mesh"] or k["matrix"] == o["matrix"]), None)
+            twin = next((k for k in rows if _is_twin(k, o, run)), None)
             if twin is None:
-                rows.append({**o, "materials": [names.get(n) for n in o["materials"]], "by": run["id"], "_start": run["start"]})
+                rows.append({**o, "materials": [names.get(n) for n in o["materials"]], "by": run["id"], "tool": run["tool"],
+                             "_start": run["start"], "_script": run["script"]})
                 where.setdefault(o["mesh"], run["base"])
             elif twin["mesh"] == o["mesh"] and run["start"] < twin["_start"]:
                 twin.update(by=run["id"], _start=run["start"])
     objects = []
     for name, rows in kept.items():
         for n, row in enumerate(sorted(rows, key=lambda r: r["by"])):
-            del row["_start"]
+            del row["_start"], row["_script"]
             objects.append({**row, "id": name if n == 0 else f"{name} ({n + 1})"})
     return objects, materials, where
 
@@ -463,8 +508,12 @@ class _Scene:
         # A part that is as it was stays the very same row: the difference between two scenes is quick to tell.
         old = before.objects if before else {}
         self.objects = {o["id"]: old[o["id"]] if old.get(o["id"]) == o else o for o in rows}
-        head = {k: v for k, v in runs[0]["head"].items() if k in ("file", "scene", "skipped", "script", "view")}
-        light = lighting([r["head"] for r in runs])
+        # How a picture is developed ("view") means nothing to the other tool's viewer.
+        heads = [r["head"] if r["tool"] == TOOL else {k: v for k, v in r["head"].items() if k != "view"} for r in runs]
+        head = {k: v for k, v in heads[0].items() if k in ("file", "scene", "skipped", "script", "view")}
+        if view := next((h["view"] for h in heads if h.get("view")), None):
+            head["view"] = view
+        light = lighting(heads)
         self.head = {**head, **{k: v for k, v in light.items() if v is not None}}
         if "lamps" in self.head:
             self.head = {**self.head, "world": None, **lighting([self.head])}
@@ -532,15 +581,18 @@ def _runs_of(crew: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The runs that make up a crew's scene, the one that wrote last first."""
     now, runs = time.time(), []
     own: dict[str, str] = {}  # chat -> the id of its own row
+    chats: dict[str, list[tuple[Any, ...]]] = {}  # an agent may use both tools at once
     for who in crew:
-        rows = side_by_side(who["base"])
-        own[who["chat"]] = f"{who['chat']}#0" if len(rows) == 1 else who["chat"]
-        for n, (path, start, at, stamp) in enumerate(sorted(rows, key=lambda r: r[1])):
+        chats.setdefault(who["chat"], []).extend((who, *row) for row in side_by_side(who["base"], who.get("tool", TOOL)))
+    for chat, rows in chats.items():
+        own[chat] = f"{chat}#0" if len(rows) == 1 else chat
+        for n, (who, path, start, at, stamp) in enumerate(sorted(rows, key=lambda r: r[2])):
             head = _head(path, stamp)
-            script = str(head.get("script") or "")
+            script, agent = str(head.get("script") or ""), str(head.get("agent") or "")
             runs.append({
-                "id": f"{who['chat']}#{n}", "start": start, "at": at, "head": head, "stem": path.stem, "script": script, "base": who["base"],
-                "name": str(head.get("agent") or "") or (
+                "tool": who.get("tool", TOOL),
+                "id": f"{chat}#{n}", "start": start, "at": at, "head": head, "stem": path.stem, "script": script, "base": who["base"],
+                "name": (agent if agent != chat else "") or (
                     script.removesuffix(".py") if len(rows) > 1 and script else who["name"] or script.removesuffix(".py")),
                 "lead": who.get("lead") if len(rows) == 1 else {
                     "id": who["chat"], "name": who["name"] or "Your terminal", "lead": who.get("lead")},
@@ -556,7 +608,7 @@ def _runs_of(crew: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: str = "", lean: bool = False) -> dict[str, Any]:
-    """The headless runs of a crew ({chat, name, base, lead} each) as one scene. Never raises.
+    """The headless runs of a crew ({chat, name, base, lead, tool} each) as one scene. Never raises.
     Runs one chat has side by side are its sub-agents; ``lead`` is who the chat itself works for.
     ``lean``: no shapes and pictures in the reply (the view asks ``shapes`` for them), and only what
     is different from the scene the view has (``since``) when that is still known here."""
@@ -568,7 +620,7 @@ def together(crew: list[dict[str, Any]], known: list[str] | None = None, since: 
         rev = hashlib.blake2b("|".join(sorted(f"{r['stem']}:{r['head']['rev']}" for r in runs)).encode(), digest_size=10).hexdigest()
         state = {
             "rev": rev, "running": any(r["running"] for r in runs),
-            "agents": [{"id": r["id"], "name": r["name"], "running": r["running"], "lead": r["lead"]} for r in runs],
+            "agents": [{"id": r["id"], "name": r["name"], "running": r["running"], "lead": r["lead"], "tool": r["tool"]} for r in runs],
         }
         if since == rev:
             return {"ok": True, "same": True, **state}
