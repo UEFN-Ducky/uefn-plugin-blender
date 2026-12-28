@@ -73,6 +73,21 @@ def test_the_team_holds_who_works_on_the_item_before_a_first_part(studio, tmp_pa
     assert crew.team(str(tmp_path), "", ["engine"]) == []
 
 
+def test_a_build_has_one_title_whoever_built_last_and_every_lead_can_watch(studio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    crew, folder = sys.modules["blender_plugin_studio.crew"], str(tmp_path)
+    chats = {"team": ("Hypercar team", "", "boss", "1"), "boss": ("Boss", "team", "", ""),
+             "inside": ("Interior team", "team", "seats", "1"), "seats": ("Seats", "inside", "", ""), "belts": ("Belts", "inside", "", "")}
+    monkeypatch.setattr(studio, "chat_meta", lambda c: dict(zip(("title", "group", "lead", "is_group"), chats.get(c, ("", "", "", "")), strict=True)))
+    monkeypatch.setattr(studio, "chat_title", lambda c: chats[c][0])
+    runs = [{"chat": c, "title": c, "at": 1, "parts": 1, "running": False} for c in ("boss", "seats", "belts")]
+    for title in ("Boss", "Hypercar"):
+        for last in range(3):
+            (row,) = crew.builds(folder, runs[last:] + runs[:last])
+            assert (row["title"], row["agents"]) == (title, 3)
+        crew.set_item(folder, "seats", "Hypercar")
+    assert set(crew.watchers(folder, "belts")) == {"belts", "inside", "team", "seats", "boss"}
+
+
 def test_the_time_lapse_joins_the_runs_of_a_team(studio, tmp_path: Path) -> None:
     def part(name: str, mesh: str, x: int = 0) -> dict:
         return {"id": name, "mesh": f"mesh:{mesh}", "materials": ["Paint"], "matrix": [x], "wire": False}

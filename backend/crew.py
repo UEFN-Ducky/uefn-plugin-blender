@@ -120,7 +120,7 @@ def watchers(folder: str, chat: str, boxes: Iterable[str] = ()) -> list[str]:
     """Every chat whose person can watch what ``chat`` builds: its mates, its leads, its groups."""
     out = [*mates(folder, chat, boxes), *(_groups(chat) if chat else [])]
     lead = lead_of(chat)
-    while lead and lead["id"] not in out:
+    while lead:
         out.append(lead["id"])
         lead = lead["lead"]
     return list(dict.fromkeys(out))
@@ -181,18 +181,18 @@ def builds(folder: str, runs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     first. ``chats`` are all of its agents, ``live`` how many of them build now; ``chat``, ``pid`` and
     ``script`` are of the one that builds, else of the last one."""
     left = {r["chat"]: r for r in runs}
-    out = []
+    items, out = _items(folder), []
     while left:
         first = next(iter(left))
         mine = [left.pop(c) for c in mates(folder, first, list(left)) if c in left]
         live = [r for r in mine if r["running"]]
-        row = {**(live or mine)[0], "item": item_of(folder, first), "chats": [r["chat"] for r in mine], "agents": len(mine), "live": len(live),
+        chats = [r["chat"] for r in mine]
+        row = {**(live or mine)[0], "item": next((name for c, name in items.items() if name and c in chats), ""), "chats": chats, "agents": len(mine), "live": len(live),
                "at": max(r["at"] for r in mine), "parts": sum(r["parts"] for r in mine)}
-        if len(mine) > 1:
-            lead = lead_of(first)
-            while lead and lead["lead"]:
-                lead = lead["lead"]
-            row["title"] = (lead or {}).get("name") or studio.chat_title(_groups(first)[-1] if _groups(first) else first) or row["title"]
+        if len(mine) > 1:  # the same whoever built last: the item, else the lead of the whole team, else its group
+            groups = _groups(first)[::-1]
+            lead = next((who for g in groups if (who := studio.chat_meta(g)["lead"])), "")
+            row["title"] = row["item"] or studio.chat_title(lead or (groups or [first])[0]) or row["title"]
         out.append(row)
     return out
 
