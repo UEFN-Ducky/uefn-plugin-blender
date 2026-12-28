@@ -4,7 +4,7 @@ description: "Control Blender 5.1+ via UEFN-Ducky and the official Blender Lab M
 license: MIT
 metadata:
   label: Blender
-  version: 13
+  version: 14
   author: UEFN-Ducky
   copyright: Copyright 2026 Mindful Path Company, LLC
   allow_redistribute: true
@@ -35,6 +35,20 @@ The only exception: the person asks for it in their own words ("open Blender", "
 **Blender-only work does NOT need the UEFN editor.** Do not wait for Fortnite.
 
 **Path choice:** modeling can be Blender **or** UEFN. If unclear, ask once. Export-to-UEFN is a later step.
+
+## Blender or Bob (when the **bob** plugin is installed)
+
+The **bob** plugin builds solid parts from short scripts in milliseconds (`bob_*` tools, `skill_read_subskill("bob", "bob_or_blender")`). Which tool fits the job:
+
+<!-- tool-choice:start -->
+| Job | Tool |
+|---|---|
+| Solid parts, props, buildings, variants, quick pictures | **Bob** |
+| Sculpting, cloth, simulation, hand edits | **Blender** |
+| Mixed models (solid body, sculpted or simulated bits) | **Both**, with the same item name |
+<!-- tool-choice:end -->
+
+With the plugin setting `tool_choice` on `ask` (the default), ask the person **once per job** through `ducky_ask_user`, your own suggestion first ("Crate with panels: Bob (suggested), Blender or both?"). The answer holds for the whole job and the whole team: never one question per part or per agent. No question when the person named a tool, when only one of the two plugins is installed, or when `tool_choice` is `bob`, `blender` or `best` (you choose by the table). Both: the same `item` in `bob_live_view` and `blender_live_view`, then `bob_to_blender`.
 
 **SaaS generation:** Install Store plugin **meshy** (`meshy_*`) or **studio3d** (`studio3d_*`). Then import / clean / export here. Those plugins are **not** part of this one. Free Poly Haven / Sketchfab downloads: `urllib` in your script, then `import_assets`.
 
