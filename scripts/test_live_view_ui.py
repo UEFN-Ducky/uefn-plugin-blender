@@ -995,20 +995,31 @@ def test_it_opens_by_itself_when_asked_to_and_stays_closed_once_closed(page) -> 
     assert page.locator(".dbl-panel").is_hidden() and page.locator(".dbl-pill").is_visible()
 
 
-def test_a_big_plain_studio_around_the_model_does_not_shrink_it(page) -> None:
-    snap = cube_snapshot()
-    _open(page, snap)
-    alone = _camera(page)[:3]
-    page.click(".dbl-close")
-    # The same cube with real detail, on a floor 60 times its size.
+def _studio_snapshot(*more: dict) -> dict:
+    """The cube with real detail, on a floor 60 times its size, and plain parts beside it."""
     snap = cube_snapshot("1:9", objects=2)
     mesh = snap["meshes"]["mesh:cube"]
     idx = base64.b64decode(mesh["idx"])
     snap["meshes"]["mesh:model"] = {**mesh, "tris": 12 * 20, "idx": base64.b64encode(idx * 20).decode(), "groups": [[0, 36 * 20, 0]]}
     snap["objects"][0]["mesh"] = "mesh:model"
     snap["objects"][1]["matrix"] = [60, 0, 0, 0, 0, 60, 0, 0, 0, 0, 0.01, 0, 0, 0, -1, 1]
-    _open(page, snap)
-    assert _camera(page)[:3] == pytest.approx(alone, abs=0.05)
+    snap["objects"] += [{**snap["objects"][1], **row} for row in more]
+    return snap
+
+
+def _away(page) -> float:
+    return sum(v * v for v in _camera(page)[:3]) ** 0.5
+
+
+def test_a_big_plain_studio_around_the_model_does_not_shrink_it(page) -> None:
+    _open(page, _studio_snapshot())
+    assert _away(page) < 10, "the floor alone would put it 100 away"
+
+
+def test_plain_parts_beside_a_detailed_one_are_the_model_too(page) -> None:
+    """A street: one round lamp, and a bench of boxes on the same floor."""
+    _open(page, _studio_snapshot({"id": "Bench", "matrix": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 24, 0, 0, 1]}))
+    assert 20 < _away(page) < 60, "back far enough for both, not for the floor"
 
 
 def test_bigger_and_unload(page) -> None:

@@ -337,20 +337,22 @@ function createView(host, { onWork, onSend, onParts, onError, chat, getLook, get
 
   const trisOf = (node) => node.geometry.index.count / 3;
 
-  /** The box of the model itself. A photo studio (a big plain floor, light strips) around a
-   *  detailed model is left out, or the model would be a speck on it. */
+  /** The box of the model itself. A big plain floor or wall behind a detailed model is left out, or the
+   *  model would be a speck on it. Other plain parts belong to the model: a street has few detailed ones. */
   function subject() {
-    const all = new THREE.Box3(), model = new THREE.Box3();
+    const all = new THREE.Box3(), fine = new THREE.Box3();
     for (const node of nodes.values()) {
       all.union(node.userData.box);
-      if (trisOf(node) > 200) model.union(node.userData.box);
+      if (trisOf(node) > 200) fine.union(node.userData.box);
     }
-    if (model.isEmpty()) return { all, model: all, backdrop: [] };
-    const near = model.clone().expandByScalar(model.getSize(new THREE.Vector3()).length() * 0.35);
-    const backdrop = [];
+    if (fine.isEmpty()) return { all, model: all, backdrop: [] };
+    const near = fine.clone().expandByScalar(fine.getSize(new THREE.Vector3()).length() * 0.35);
+    const behind = (box) => ["x", "y", "z"].filter((k) => box.min[k] <= near.min[k] && box.max[k] >= near.max[k]).length > 1;
+    const model = fine.clone(), backdrop = [];
     for (const node of nodes.values()) {
-      if (near.containsBox(node.userData.box)) model.union(node.userData.box);
-      else if (trisOf(node) <= 200) backdrop.push(node);
+      const { box } = node.userData;
+      if (trisOf(node) <= 200 && !near.containsBox(box) && behind(box)) backdrop.push(node);
+      else model.union(box);
     }
     return { all, model, backdrop };
   }
