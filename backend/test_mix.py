@@ -70,21 +70,21 @@ def test_a_seat_by_blender_and_a_body_by_bob_are_one_car(crew, tmp_path: Path) -
     folder = str(crew.folder)
     crew.set_item(folder, "b", "Hypercar")
     blender(crew, tmp_path, "b", {"seat": "s", "bolt": "y"}, ago=5, view={"transform": "AgX"})
-    assert scene(crew, "b") == {"seat": ("mesh:s", "blender"), "bolt": ("mesh:y", "blender")}, "no Bob: as before"
+    assert scene(crew, "b") == {"seat": ("mesh:s", "Blender"), "bolt": ("mesh:y", "Blender")}, "no Bob: as before"
     bob(tmp_path, "a", "lamp", {"lamp": "l"}, "Lamp", ago=40)
     bob(tmp_path, "a", "wheels", {"wheel": "w"}, "hypercar", ago=30)
     bob(tmp_path, "a", "body", {"body": "b", "bolt": "x"}, "hypercar", ago=1, view={"exposure": 9})
-    want = {"seat": ("mesh:s", "blender"), "body": ("mesh:b", "bob"), "wheel": ("mesh:w", "bob"),
-            "bolt": ("mesh:x", "bob"), "bolt (2)": ("mesh:y", "blender")}
+    want = {"seat": ("mesh:s", "Blender"), "body": ("mesh:b", "Bob"), "wheel": ("mesh:w", "Bob"),
+            "bolt": ("mesh:x", "Bob"), "bolt (2)": ("mesh:y", "Blender")}
     assert scene(crew, "b") == want == scene(crew, "a"), "both chats, both parts of one name, no other model"
     out = crew.live_view.together(crew.feeds(folder, "b"), lean=True)
     assert out["view"] == {"transform": "AgX"}, "Blender's viewer gets no color settings of Bob"
-    assert {a["name"]: a["tool"] for a in out["agents"]} == {"Title b": "blender", "body": "bob", "wheels": "bob"}
+    assert {a["name"]: a["tool"] for a in out["agents"]} == {"Title b": "Blender", "body": "Bob", "wheels": "Bob"}
     assert crew.mates(folder, "b") == ["b", "a"] and crew.item_of(folder, "a") == "hypercar"
     # /blender watch still goes by what Blender built.
     assert crew.newest(folder, "a") == max(os.stat(p).st_mtime for p in (tmp_path / "boxes").rglob("*-1.json"))
     crew.on.clear()
-    assert scene(crew, "b") == {"seat": ("mesh:s", "blender"), "bolt": ("mesh:y", "blender")} and scene(crew, "a") == {}
+    assert scene(crew, "b") == {"seat": ("mesh:s", "Blender"), "bolt": ("mesh:y", "Blender")} and scene(crew, "a") == {}
 
 
 def test_without_an_item_only_builds_of_the_same_time_belong_together(crew, tmp_path: Path) -> None:

@@ -41,7 +41,7 @@ TIMEOUT_S = 8.0
 SCRIPT_NAME = "uefn_ducky_live.py"
 OPEN_HISTORY = "open"  # in the plugin's folder: what the open Blender built, for the time-lapse
 FEED_PARTS = ("UEFN-Ducky", "blender_live")
-TOOL = "blender"  # what made a part, when its feed does not say: the other one is "bob"
+TOOL = "Blender"  # what made a part, as the view shows it; the other one is "Bob"
 # A run that wrote nothing for this long was killed: it never says it is done.
 QUIET_S = 180.0
 MAX_RUNS = 12  # of one chat, side by side
@@ -360,7 +360,7 @@ def side_by_side(base: Path, tool: str = TOOL) -> list[tuple[Path, float, float,
     Bob: the last run of each project that is part of the same model as the newest.
     Blender: the newest run and those that went on at the same time: one agent building parts in
     parallel. A run that ended before those began is an old version."""
-    if tool == "bob":
+    if tool == "Bob":
         last: dict[str, tuple[float, str, tuple[int, int]]] = {}
         for at, file, stamp, script in bob_runs(base):
             last.setdefault(script, (at, file, stamp))
@@ -369,7 +369,7 @@ def side_by_side(base: Path, tool: str = TOOL) -> list[tuple[Path, float, float,
         files = _files(base)[:MAX_RUNS]
     out: list[tuple[Path, float, float, tuple[int, int]]] = []
     for at, file, stamp in files:
-        if tool != "bob" and out and at <= min(r[1] for r in out):
+        if tool != "Bob" and out and at <= min(r[1] for r in out):
             break
         path = Path(file)
         first = path.stem.partition("-")[0]
@@ -455,7 +455,7 @@ def _is_twin(row: dict[str, Any], o: dict[str, Any], run: dict[str, Any]) -> boo
     if row["tool"] != run["tool"]:
         return False
     shape, place = row["mesh"] == o["mesh"], row["matrix"] == o["matrix"]
-    return row["_script"] == run["script"] or (shape and place) if run["tool"] == "bob" else shape or place
+    return row["_script"] == run["script"] or (shape and place) if run["tool"] == "Bob" else shape or place
 
 
 def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, Any], dict[str, Path]]:
@@ -477,7 +477,7 @@ def _merge(runs: list[dict[str, Any]]) -> tuple[list[dict[str, Any]], dict[str, 
                     where.setdefault(key, run["base"])
             names[name] = same[stamp]
         for o in run["head"]["objects"]:
-            if run["tool"] == "blender" and is_starter(o):
+            if run["tool"] == "Blender" and is_starter(o):
                 continue
             rows = kept.setdefault(o["id"], [])
             twin = next((k for k in rows if _is_twin(k, o, run)), None)

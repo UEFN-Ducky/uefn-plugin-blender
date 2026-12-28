@@ -65,7 +65,7 @@ def history(crew: list[dict[str, Any]]) -> dict[str, Any]:
     for who in crew:
         runs, tool = who["base"] / "runs", who.get("tool", live_view.TOOL)
         # Bob's folder also holds the chat's other models, and no two of its projects share a part.
-        own = {Path(file).stem: f"bob:{script}" for _at, file, _stamp, script in live_view.bob_runs(who["base"])} if tool == "bob" else None
+        own = {Path(file).stem: f"bob:{script}" for _at, file, _stamp, script in live_view.bob_runs(who["base"])} if tool == "Bob" else None
         for stem in sorted({p.stem for end in ("*.log", "*.json") for p in runs.glob(end)}):
             if own is not None and stem not in own:
                 continue
@@ -76,7 +76,7 @@ def history(crew: list[dict[str, Any]]) -> dict[str, Any]:
                     # A color that changes on the way is another material: both show at their time.
                     names[name] = f"{name}@{hashlib.blake2b(json.dumps(material, sort_keys=True).encode(), digest_size=5).hexdigest()}"
                     materials[names[name]] = material
-                rows = [{**o, "materials": [names.get(n) for n in o["materials"]]} for o in line["set"] if tool == "bob" or not live_view.is_starter(o)]
+                rows = [{**o, "materials": [names.get(n) for n in o["materials"]]} for o in line["set"] if tool == "Bob" or not live_view.is_starter(o)]
                 rows = [{**o, "id": _name(o["id"], owner, owners), "tool": tool} for o in rows]
                 raw.append((line["at"], who["chat"], stem, {
                     "set": rows, "gone": [_name(i, owner, owners) for i in line["gone"]], "names": dict(names)}))
