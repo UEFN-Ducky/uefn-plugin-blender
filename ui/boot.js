@@ -322,13 +322,17 @@
     panel.classList.toggle("is-running", running);
     title.textContent = title.title = (last && (last.item || last.name)) || LABEL;
     var share = view ? view.loaded() : 1;
-    status.textContent = status.title = offline ? LABEL + " isn't open"
+    status.textContent = status.title = offline && !active ? LABEL + " isn't open"
       : share > 0 && share < 1 ? "Loading the scene, " + Math.floor(share * 100) + "%"
       : running ? workText()
         : (last && last.summary) || "Up to date";
     if (problem !== undefined) {
       note.textContent = problem;
       note.hidden = !problem;
+    }
+    // Agents build without a window: "isn't open" would sound as if nobody worked (Jan 1 2027).
+    if (offline && !note.hidden) {
+      note.textContent = active ? "The agents are working, but nothing they built in " + LABEL + " has reached this view yet" : LABEL + " isn't open";
     }
   }
 
@@ -385,6 +389,7 @@
     since = "";
     shown = "";
     dirty = true;
+    offline = false;
     show();
     paint("Loading the scene…");
     loadViewer().then(function (lib) {
@@ -749,11 +754,12 @@
     if (row.running) openByItself(id);
   }
 
-  /** Headless runs announce nothing themselves. Asked only while a chat on screen works, so an
-   *  idle app never wakes the plugin. */
+  /** Headless runs announce nothing themselves. Asked only while a chat on screen works or an open
+   *  view has nothing to show (a lead waits while its team builds), so an idle app never wakes the plugin. */
   var finding = false;
   function find() {
-    if (finding || document.hidden || !document.querySelector(".chat-pane-root--running:not(.chat-pane-root--hidden)")) return;
+    if (finding || document.hidden) return;
+    if (!(here && offline) && !document.querySelector(".chat-pane-root--running:not(.chat-pane-root--hidden)")) return;
     finding = true;
     rpc("live_runs", {}).then(function (out) {
       finding = false;

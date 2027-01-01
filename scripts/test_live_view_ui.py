@@ -624,6 +624,22 @@ def test_no_question_while_a_step_runs_and_closed_blender_is_said(page) -> None:
     assert page.locator("canvas").count() == 0
 
 
+def test_agents_at_work_are_never_told_as_a_closed_blender_and_their_run_shows_up(page) -> None:
+    # Jan 1 2027: a team built 75 pieces while its lead's view said "Blender isn't open".
+    page.evaluate("""() => { window.pywebview = {api: {list_running_agents: async () => ["c2"], list_helpers: async () => ({})}};
+        window.__team = () => [{id: "c1", name: "Lead", active: false, lead: null}, {id: "c2", name: "Seat", active: true, lead: null}]; }""")
+    page.evaluate("activity('look')")
+    page.click(".dbl-pill")
+    page.wait_for_function("document.querySelector('.dbl-note').textContent.startsWith('The agents are working')")
+    assert "isn't open" not in page.locator(".dbl-panel").inner_text()
+    # The lead itself is idle; the open view still finds the team's run.
+    snap = {**cube_snapshot("run:1"), "running": True, "script": "suit.py"}
+    page.evaluate("""s => { window.__reply = (p) => p.source === undefined ? {ok: true, runs: [{chat: "c1", at: Date.now(), name: "", item: ""}]} :
+        p.source !== "headless" ? {ok: false, offline: true} : p.since === s.rev ? {ok: true, same: true, rev: s.rev, running: true} : s; }""", snap)
+    page.wait_for_function("window.__view && window.__view.stats().objects === 1", timeout=20000)
+    page.locator(".dbl-note").wait_for(state="hidden")
+
+
 def _app(page) -> None:
     """The two calls of the app a note needs."""
     page.evaluate("""() => { window.saved = []; window.sent = []; window.answer = {run_id: 'r1'};

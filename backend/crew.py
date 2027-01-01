@@ -148,9 +148,9 @@ def feeds(folder: str, chat: str) -> list[dict[str, Any]]:
     at, known = _FEEDS.get((folder, chat), (0.0, []))
     if known and time.monotonic() - at < _FEEDS_S:
         return known
-    boxes = live_view.sandboxes(live_view.sandbox_roots(), None, studio.DAY_S)
+    boxes = live_view.bases(None, studio.DAY_S)
     crew = mates(folder, chat, [*boxes, *_bob_chats(folder)])
-    out = [{"chat": c, "name": studio.chat_title(c), "base": live_view.feed_dir(boxes[c]), "lead": lead_of(c), "tool": live_view.TOOL}
+    out = [{"chat": c, "name": studio.chat_title(c), "base": boxes[c], "lead": lead_of(c), "tool": live_view.TOOL}
            for c in crew if c in boxes]
     out += _others(folder, chat, out, _bob_feeds(folder, crew), "Bob")
     _FEEDS[(folder, chat)] = (time.monotonic(), out)

@@ -153,6 +153,22 @@ def test_sandboxes_in_use_get_the_watcher(tmp_path: Path) -> None:
     assert placed.stat().st_mtime_ns == before, "an up-to-date copy is left alone"
 
 
+def test_a_chats_runs_count_where_it_built_last(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "own"))
+    monkeypatch.setattr(lv, "sandbox_roots", lambda: [tmp_path / "boxes"])
+    box, now = lv.feed_dir(_sandbox(tmp_path / "boxes", "a")), time.time()
+    terminal = lv.feed_dir() / "chats"
+    assert lv.bases() == {"a": box}
+    _run(terminal / "a", "1-1", {"tub": "t"}, at=now - 60)
+    _run(terminal / "b", "1-2", {"seat": "s"}, at=now - 60)
+    _run(terminal / "old", "1-3", {"belt": "b"}, at=now - 7200)
+    assert lv.bases() == {"a": terminal / "a", "b": terminal / "b"}
+    _run(box, "1-4", {"tub": "t"}, at=now - 30)
+    assert lv.bases()["a"] == box
+    _run(box / "chats" / "a", "1-5", {"tub": "t"}, at=now)  # DUCKY_CHAT set inside the sandbox
+    assert lv.bases()["a"] == box / "chats" / "a"
+
+
 def test_a_folder_without_runs_is_an_answer(tmp_path: Path) -> None:
     assert lv.feed(tmp_path)["ok"] is False
 
@@ -422,6 +438,16 @@ def test_the_plugin_announces_calls_and_headless_runs_by_chat(tmp_path: Path, mo
     assert (rows[frozenset({"chat-1"})]["title"], rows[frozenset({"chat-1"})]["item"]) == ("Title chat-1", "Hypercar")
     lean = api.rpcs["live_view"](source="headless", chat="chat-6", lean=True)
     assert lean["lean"] and [r["key"] for r in api.rpcs["live_shapes"](keys=[lean["objects"][0]["mesh"]], chat="chat-6")["rows"]] == [lean["objects"][0]["mesh"]]
+
+    # A run in an ordinary terminal says whose it is, and is that chat's: no sandbox needed.
+    host._resolve_ask_user_conv_id = lambda: "chat-7"
+    told = json.loads(api.tools["blender_live_view"]())
+    assert "DUCKY_CHAT='chat-7'" in told["headless"] and told["headless_seen"] is False
+    _run(lv.feed_dir() / "chats" / "chat-7", f"{int(time.time() * 1000)}-8", {"lapel": "l"}, at=time.time(), script="suit.py")
+    assert json.loads(api.tools["blender_live_view"]())["headless_seen"] is True
+    assert "chat-7" in {r["chat"] for r in api.rpcs["live_runs"]()["runs"]}
+    assert [o["id"] for o in api.rpcs["live_view"](source="headless", chat="chat-7")["objects"]] == ["lapel"]
+    host._resolve_ask_user_conv_id = lambda: "chat-3"
 
     # A closed button comes back only when the person asked for it.
     assert not any(e["show"] for e in pushed)

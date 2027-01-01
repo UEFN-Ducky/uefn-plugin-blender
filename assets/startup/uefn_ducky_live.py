@@ -16,6 +16,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import struct
 import sys
 import time
@@ -558,6 +559,16 @@ def _tidy(base: Path) -> None:
             path.unlink(missing_ok=True)
 
 
+def _tidy_left(chats: Path) -> None:
+    """Chats that build no more never tidy their own folder."""
+    try:
+        for folder in chats.iterdir():
+            if time.time() - (folder / "runs").stat().st_mtime > KEEP_S:
+                _tidy(folder)
+    except OSError:  # another run tidies the same folder: nothing left to do
+        pass
+
+
 class _Log:
     """One line per look that changed something: what is new or different since the last one, and what
     is gone. backend/history.py makes the time-lapse of it."""
@@ -584,8 +595,10 @@ class _Log:
 
 def feed_dir() -> Path:
     # Same place as backend/live_view.py feed_dir(); a sandbox has its own LOCALAPPDATA.
-    base = os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")
-    return Path(base) / "UEFN-Ducky" / "blender_live"
+    # An ordinary terminal is every chat's: DUCKY_CHAT says whose run this is.
+    base = Path(os.environ.get("LOCALAPPDATA") or str(Path.home() / ".cache")) / "UEFN-Ducky" / "blender_live"
+    chat = os.environ.get("DUCKY_CHAT", "").strip()
+    return base / "chats" / chat if re.fullmatch(r"[A-Za-z0-9_-]{1,80}", chat) else base
 
 
 def blob_name(key: str) -> str:
@@ -622,6 +635,8 @@ class _Feed:
         self.agent = os.environ.get("DUCKY_AGENT", "").strip()[:60]  # the name on the cursor
         self.log = _Log(self.runs / (_view().run + ".log"))
         _tidy(self.base)
+        if self.base.parent.name == "chats":
+            _tidy_left(self.base.parent)
 
     def look(self, dg, *, force=False, done=False) -> None:
         """Writes the scene, at most a small share of the run's own time."""

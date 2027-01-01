@@ -100,13 +100,14 @@ Save the `.blend` with `bpy.ops.wm.save_as_mainfile(filepath=...)` first, then e
 
 While you use Blender, a **Watch in 3D** button floats above the chat box: it opens a fly-around view of your scene where each new, moved or reshaped part builds itself on screen.
 
-**The headless command.** The view sees your run (in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene:
+**The headless command.** The view sees your run (in a terminal or a sandbox) only when the watcher loads first. Always pass it before your script; it only reads the scene. `DUCKY_CHAT` says which chat the run belongs to (`blender_live_view` gives the command with your id): without it, a run in a terminal shows up in no chat.
 
 ```powershell
+$env:DUCKY_CHAT = "<your chat id>"
 blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python build.py
 ```
 
-Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py"`. `blender_live_view` puts the file there. A job runner or wrapper of your own needs the same extra `--python`. After the first run call `blender_live_view` again: `headless_seen` must be true, else fix the command before going on. In a long script call `bpy.context.view_layer.update()` after each finished part, so the person sees it appear instead of everything at the end.
+Linux and macOS: `"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py"`. `blender_live_view` puts the file there. A job runner or wrapper of your own needs the same extra `--python` and `DUCKY_CHAT`; one shared by a team can use the lead's id. After the first run call `blender_live_view` again: `headless_seen` must be true, else fix the command before going on. In a long script call `bpy.context.view_layer.update()` after each finished part, so the person sees it appear instead of everything at the end.
 
 ## Core loop (every asset)
 

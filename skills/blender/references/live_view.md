@@ -69,6 +69,7 @@ Count the parts that can be made without waiting for each other, then take the f
 A cursor's name is the chat's name. Parallel runs of one agent are named after their script; set `DUCKY_AGENT` to give one a better name:
 
 ```powershell
+$env:DUCKY_CHAT = "<your chat id>"
 $env:DUCKY_AGENT = "Front wheel"
 blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python front_wheel.py
 ```
@@ -89,9 +90,11 @@ Every agent calls `blender_live_view` with the **same `item`**. The person sees 
 The view cannot see a Blender you start yourself unless the watcher is the **first** `--python`. It only reads the scene.
 
 ```powershell
+$env:DUCKY_CHAT = "<your chat id>"
 blender -b --factory-startup --python "$env:LOCALAPPDATA\UEFN-Ducky\blender_live\uefn_ducky_live.py" --python build.py -- args
 ```
 
+- `DUCKY_CHAT` is the chat the run belongs to; `blender_live_view` gives the command with your id. An ordinary terminal is tied to no chat, so without it the run shows up in none. A runner shared by a team can use the lead's id.
 - In a Python job runner: `os.path.expandvars(r"%LOCALAPPDATA%\UEFN-Ducky\blender_live\uefn_ducky_live.py")`, on Linux and macOS `~/.cache/UEFN-Ducky/blender_live/uefn_ducky_live.py` (or under `$LOCALAPPDATA` when it is set).
 - Expand the path where Blender runs: a sandbox has its own `LOCALAPPDATA`, and `blender_live_view` puts the file into this chat's.
 - Call `bpy.context.view_layer.update()` after each finished part. A script that only uses `bpy.data` tells Blender nothing until it saves, renders or ends, so without it everything appears at once at the end.
@@ -137,4 +140,4 @@ look(r"C:\full\path\to\check_34.png")
 
 ## Check it
 
-Call `blender_live_view` within three minutes of a headless run. `headless_seen: true` means the person can see it. `false`: the watcher was not loaded. Look for `[uefn-ducky] live view:` in Blender's output, and check that the watcher comes before your script and that the path was expanded.
+Call `blender_live_view` within three minutes of a headless run. `headless_seen: true` means the person can see it. `false`: the watcher was not loaded, or `DUCKY_CHAT` was not set to this chat. Look for `[uefn-ducky] live view:` in Blender's output, and check that the watcher comes before your script and that the path was expanded.

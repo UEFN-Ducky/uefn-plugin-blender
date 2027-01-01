@@ -330,6 +330,27 @@ def newest_run(base: Path) -> tuple[Path, float] | None:
     return (Path(files[0][1]), files[0][0]) if files else None
 
 
+def bases(now: float | None = None, within: float = _RECENT_S) -> dict[str, Path]:
+    """chat id -> where its headless runs write, for the chats that used a sandbox or built lately. A run
+    in an ordinary terminal names its chat (``DUCKY_CHAT``) and writes to ``chats/<chat>``; of several
+    places the one written to last counts."""
+    now = time.time() if now is None else now
+    out = {chat: feed_dir(local) for chat, local in sandboxes(sandbox_roots(), now, within).items()}
+    named = [(chat, base / "chats" / chat) for chat, base in out.items()]
+    try:
+        named += [(folder.name, folder) for folder in (feed_dir() / "chats").iterdir()]
+    except OSError:
+        pass
+    for chat, folder in named:
+        run = newest_run(folder)
+        if not run or now - run[1] >= within:
+            continue
+        other = newest_run(out[chat]) if chat in out else None
+        if other is None or run[1] > other[1]:
+            out[chat] = folder
+    return out
+
+
 def _labels(base: Path) -> dict[str, str]:
     """Which model each of a chat's Bob projects is a part of, as the Bob plugin wrote it down: a build
     takes milliseconds there, so times can't tell parts of one model from two models."""

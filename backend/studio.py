@@ -70,9 +70,8 @@ def runs(now: float | None = None) -> list[dict[str, Any]]:
     """The newest headless run of each chat (and of the person's own terminals), newest first."""
     now = time.time() if now is None else now
     out: list[dict[str, Any]] = []
-    boxes: dict[str, Path | None] = {"": None, **live_view.sandboxes(live_view.sandbox_roots(), now, DAY_S)}
-    for chat, local in boxes.items():
-        found = live_view.newest_run(live_view.feed_dir(local))
+    for chat, base in {"": live_view.feed_dir(), **live_view.bases(now, DAY_S)}.items():
+        found = live_view.newest_run(base)
         if not found or now - found[1] > DAY_S:
             continue
         try:

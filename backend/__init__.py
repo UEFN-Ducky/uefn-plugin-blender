@@ -136,16 +136,15 @@ _seen_runs: dict[str, float] = {}
 def _find_headless_runs() -> None:
     """Announces chats whose headless Blender wrote something new, and puts the watcher into
     the sandboxes in use. Asked by the window while a chat works: a few stat calls."""
-    feeds = {"": live_view.feed_dir()}
-    for chat, local in live_view.sandboxes(live_view.sandbox_roots()).items():
-        feeds[chat] = live_view.feed_dir(local)
     script = _live_script()
-    for chat, base in feeds.items():
+    for local in (None, *live_view.sandboxes(live_view.sandbox_roots()).values()):
         try:
-            live_view.place_script(script, base)
-            run = live_view.newest_run(base)
+            live_view.place_script(script, live_view.feed_dir(local))
         except OSError:
             continue
+    feeds = {"": live_view.feed_dir(), **live_view.bases()}
+    for chat, base in feeds.items():
+        run = live_view.newest_run(base)
         if run and time.time() - run[1] < live_view.QUIET_S and run[1] > _seen_runs.get(chat, 0.0):
             _seen_runs[chat] = run[1]
             _announce("look", chat=chat, source="headless")
@@ -166,16 +165,21 @@ _DEFAULT_HINT = (
 )
 
 # %LOCALAPPDATA% differs inside a chat's sandbox: agents expand it in their own shell.
+# DUCKY_CHAT: an ordinary terminal is not tied to a chat, so the run itself has to say whose it is.
 _HEADLESS_HINT = (
-    "The person can only watch your headless run live when you "
-    "load the watcher first: blender -b --python \"$env:LOCALAPPDATA\\UEFN-Ducky\\blender_live\\uefn_ducky_live.py\" "
+    "The person can only watch your headless run live when you set DUCKY_CHAT and "
+    "load the watcher first: $env:DUCKY_CHAT='@CHAT@'; blender -b --python \"$env:LOCALAPPDATA\\UEFN-Ducky\\blender_live\\uefn_ducky_live.py\" "
     "--python your_script.py (also with --factory-startup). In a long script call "
     "bpy.context.view_layer.update() after each part so it shows up right then."
     if os.name == "nt" else
-    "The person can only watch your headless run live when you load the watcher first: "
-    "blender -b --python \"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py\" "
+    "The person can only watch your headless run live when you set DUCKY_CHAT and load the watcher first: "
+    "DUCKY_CHAT='@CHAT@' blender -b --python \"${LOCALAPPDATA:-$HOME/.cache}/UEFN-Ducky/blender_live/uefn_ducky_live.py\" "
     "--python your_script.py. In a long script call bpy.context.view_layer.update() after each part."
 )
+
+
+def _headless_hint(chat: str) -> str:
+    return _HEADLESS_HINT.replace("@CHAT@", chat)
 
 
 def _dumps(obj: Any) -> str:
@@ -443,9 +447,9 @@ def register(api) -> None:
         them: the app no longer calls it on its own (Dec 25 2026: the button never showed)."""
         _find_headless_runs()
         now, seen = time.time(), {}
-        boxes = live_view.sandboxes(live_view.sandbox_roots())
-        for chat, local in {"": None, **boxes}.items():
-            run = live_view.newest_run(live_view.feed_dir(local))
+        boxes = live_view.bases()
+        for chat, base in {"": live_view.feed_dir(), **boxes}.items():
+            run = live_view.newest_run(base)
             if run and now - run[1] < live_view.QUIET_S:
                 for mate in crew.watchers(_folder, chat, boxes):
                     seen[mate] = max(run[1], seen.get(mate, 0.0))
@@ -456,7 +460,7 @@ def register(api) -> None:
     api.register_panel_rpc("live_runs", _live_runs)
 
     def _live_team(chat: str = "", running: list[str] | None = None) -> dict[str, Any]:
-        boxes = live_view.sandboxes(live_view.sandbox_roots())
+        boxes = live_view.bases()
         return {"ok": True, "team": crew.team(_folder, chat, [str(c) for c in running or []][:500], boxes)}
 
     api.register_panel_rpc("live_team", _live_team)
@@ -514,7 +518,7 @@ def register(api) -> None:
             "requires_blender": f"{MIN_BLENDER}+",
             "default": _DEFAULT_HINT,
             "blender_exe": installed_blender_exe(),
-            "headless": _HEADLESS_HINT,
+            "headless": _headless_hint(_calling_chat()),
         }
         try:
             _find_headless_runs()  # puts the watcher into this chat's sandbox now
@@ -560,11 +564,12 @@ def register(api) -> None:
         show=true brings the button back after the person closed it. Only when they ask for it, or write /blender watch."""
         chat = _calling_chat()
         item = crew.set_item(_folder, chat, item)
-        mates = crew.mates(_folder, chat, live_view.sandboxes(live_view.sandbox_roots()))[1:]
         _find_headless_runs()
+        boxes = live_view.bases()
+        mates = crew.mates(_folder, chat, boxes)[1:]
         # The chat's own runs only: a teammate's must not hide that this one's watcher is missing.
-        local = live_view.sandboxes(live_view.sandbox_roots()).get(chat)
-        run = live_view.newest_run(live_view.feed_dir(local)) if local or not chat else None
+        base = boxes.get(chat) if chat else live_view.feed_dir()
+        run = live_view.newest_run(base) if base else None
         seen = bool(run and time.time() - run[1] < live_view.QUIET_S)
         _show(chat, bool(show))
         return _dumps({
@@ -573,7 +578,7 @@ def register(api) -> None:
                       "Watch in 3D floats above this chat, unless the person closed it. Only when they ask for it: show=true brings it back.",
             "default": _DEFAULT_HINT,
             "blender_exe": installed_blender_exe(),
-            "headless": _HEADLESS_HINT,
+            "headless": _headless_hint(_calling_chat()),
             "headless_seen": seen,
             "item": item or "Not named: call again with item, so the view says what you build.",
             "same_item_agents": [studio.chat_title(c) or c for c in mates],
