@@ -135,6 +135,7 @@ Never invent scene state: print it.
 
 | Task | Pack → subskill | First call |
 |---|---|---|
+| photoreal / hyperrealistic scene or film | `realistic-style` → `photoreal-workflow`, `real-sources` | reference pictures |
 | weapon, sci-fi crate, panels | `hard-surface` → `midpoly-stack`, `detail-kits` | `blender_get_object_info` (dims) |
 | buildings, kits, stairs, pipes, cables | `procedural-modeling` → `generators` | execute |
 | scatter, GN graph as JSON | `geometry-nodes` → `gn-json-graphs` | execute |
@@ -153,6 +154,8 @@ Never invent scene state: print it.
 | studio / product light for look-dev | `lighting` → `lookdev-light-presets` | execute |
 | AgX vs PBR Neutral review | `lookdev` → `review-transforms` | execute |
 | preview / final / product render | `rendering` → `render-quality-presets` | execute |
+| long animation render | `rendering` → `cheap-checks` | execute |
+| looks like a video game: lens, grain, hand-held | `compositing` → `lens-look`; `camera-cinematography` → `handheld` | execute |
 | rig check, weights, influences | `rigging` → `rig-check-and-weights` | `blender_get_object_info` |
 | visemes, L/R face keys | `rigging` → `visemes-and-face-split` | execute |
 | clean, loop-check game clips | `blender-animation` → `game-clip-cleanup` | execute |

@@ -85,5 +85,6 @@ Combined
 |-------|-----------|----------|
 | Pass Stack | `references/pass-stack.md` | When needed |
 | Grade Presets | `references/grade-presets.md` | When needed |
+| Lens look | `references/lens-look.md` | Lens distortion, colour fringes, grain, vignette; a render that looks like a video game |
 | Delivery Outputs | `references/delivery-outputs.md` | When needed |
 | ORM Pack | `references/orm-pack-compositor.md` | Pack AO/rough/metal, flip normal green, compare stills |

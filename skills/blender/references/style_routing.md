@@ -27,6 +27,7 @@ Extended routing tables for the Blender Director.
 | Blockout | discipline pack / blender core | blender `core` |
 | Detail pass | discipline skill | asset-optimization |
 | UV pass | uv-workflow | texture-workflow |
+| Whole photoreal scene or film | realistic-style `photoreal-workflow` | rendering `cheap-checks` |
 | Look dev | lookdev + blender-materials | style skill, qa-review |
 | Camera / shot | camera-cinematography | rendering |
 | FX / sim | vfx-fx / physics-sim / cloth-sim | compositing |

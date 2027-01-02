@@ -9,13 +9,15 @@ metadata:
   version: "1.0.0"
   domain: blender
   role: specialist
-  triggers: realistic, photoreal, AAA, photogrammetry, scan cleanup, PBR accurate, high poly, cinematic
+  triggers: realistic, photoreal, hyperrealistic, looks filmed, AAA, photogrammetry, scan cleanup, PBR accurate, high poly, cinematic
   related-skills: texture-workflow, rendering, blender-materials, uv-workflow
 ---
 
 # Realistic Style Specialist
 
 Physically accurate materials. Real-world scale. High-poly to baked low-poly pipeline. AAA standards.
+
+**A whole photoreal scene, film or hero picture?** Read `skill_read_subskill("realistic-style", "photoreal-workflow")` first: the order of work, what gives CG away, the review and the cheap checks. This page is about single assets.
 
 ## When to Use
 
@@ -134,6 +136,8 @@ Use photographic reference for albedo; never guess saturated colors.
 
 | Topic | Reference | Load When |
 |-------|-----------|-----------|
+| **Photoreal workflow** | `references/photoreal-workflow.md` | Any scene, film or picture that should pass as filmed: start here |
+| Real sources | `references/real-sources.md` | Poly Haven, Sketchfab, MetaHuman, Kimodo motion, licences |
 | PBR values | `references/pbr-values.md` | Material setup |
 | Scan cleanup | `references/scan-cleanup.md` | Photogrammetry |
 | Skin shader | `references/skin-sss.md` | Realistic skin: SSS radius, roughness breakup, pores |

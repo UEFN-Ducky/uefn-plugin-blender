@@ -92,4 +92,5 @@ Animate camera + target empties; prefer slow ease-in/out.
 |-------|-----------|----------|
 | Lens And Composition | `references/lens-and-composition.md` | When needed |
 | Camera Move Library | `references/camera-move-library.md` | When needed |
+| Hand-held shake | `references/handheld.md` | Camera held by a person, phone film, running, in a car |
 | Dof Guide | `references/dof-guide.md` | When needed |
